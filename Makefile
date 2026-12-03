@@ -239,6 +239,7 @@ test-macos-transaction: test-release-contract test-debug-rollback macos-identity
 	@rg -q 'settings\.excludedNetworkRules' macos/TransparentProxyExtension/TransparentProxyProvider.swift
 	@rg -q 'TransparentProxyNetworkRulePlan\.interfaceScopedRemoteNetworks' macos/TransparentProxyExtension/TransparentProxyProvider.swift
 	@rg -q 'TransparentProxyBoundLinkLocalPolicy\.shouldLeaveInUnderlay' macos/TransparentProxyExtension/TransparentProxyProvider.swift
+	@rg -q 'UnderlayProviderFlowPolicy\.isUnderlayProvider' macos/TransparentProxyExtension/TransparentProxyProvider.swift
 	@rg -q 'UnderlayIPv6TLSProbe\.probe' macos/TransparentProxyExtension/EmbeddedSingBoxRuntime.swift
 	@! rg -n 'LibboxResolveServerIPv4' macos/TransparentProxyExtension/EmbeddedSingBoxRuntime.swift
 	@rg -q 'LibboxResolveVPNServer' macos/TransparentProxyExtension/EmbeddedSingBoxRuntime.swift

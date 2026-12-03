@@ -65,6 +65,11 @@ Transparent Proxy 不接管 ICMP。远端 `169.254.0.0/16`、`fe80::/10`、组�
 可路由地址时，同一个 socket 可能改用新地址。这个例外避免代理 Line 给已绑定链路本地源地址的流量
 提供公网出口。RFC1918、IPv6 ULA、Tailnet（`100.64.0.0/10`）与企业单播地址仍由 Scenario 裁决。
 排除集合按网络事实确定。
+另一个 Network Extension provider 进程自己的 flow（VPN 的隧道封包、中继与 NAT 探测、
+DNS 转发）属于 Underlay：接管它会把那个 provider 叠到 XDial 之上，隧道再绕回它自己。
+`accept`（覆盖 `handleNewFlow` 与 `handleNewUDPFlow`）按内核为该 flow 给出的进程路径（已激活的 `.systemextension` 或 `.appex`
+布局）与 Network Extension 授权识别后原样放行，不看产品名、bundle ID 或接口名；
+同一产品的宿主 App 仍按普通应用进入 Scenario。
 Go 控制面在编译活动 Scenario 时，仅把按规则顺序确定先命中 Direct（或 `route.final = direct`）、且前面没有任何非 Direct 域名 / IP / 应用归因 / MagicDNS / 不透明规则可拦截的私网段（并扣除 `system_dns` 主机地址）下发给 Provider 写入 `excludedNetworkRules`（Tailnet、企业 VPN/代理私网段与 `system_dns` 始终留在盒内）。场景切换时，收紧排除在候选提交前生效，新增排除在候选不可逆提交后才下发，避免未提交候选提前放行连接。受 macOS `NETransparentProxyNetworkSettings` / `NENetworkRule` 平台约束，地址规则不支持端口区间或「排除非 53 端口」且禁止指定 `port: 53`，而在 `handleNewUDPFlow` 返回 `false` 会按首包永久放行整条无连接 UDP socket（导致后续公网/VPN 流量绕过代理，或首包公网时后续局域网 UDP 仍滞留回环改写源端口）；因此 `system_dns` 保持全量 `hijack-dns`，而应用绕过系统解析器直接发往非 `system_dns` 私有地址的原始 `:53` 查询随该已排除直连局域网段直接出站。
 
 Underlay 来自宿主请求连接前同一时刻的内核默认接口、完整 `NWPath.availableInterfaces`
@@ -75,8 +80,7 @@ IPv6 接口地址（临时地址在稳定网络上轮换）不进入比较；Pro
 只排除当前 XDial 会话自己登记的接口，不按名称前缀筛选、不取首候选、不生成 outbound
 `bind_interface`。缺失或不一致的快照不能启动连接。
 
-macOS 已绑定 flow 的接口是系统既有裁决（上述纯 link-local 绑定流已在接入前留在 Underlay），经认证且有长度上限的 metadata 传给 sing-box；
-Scenario 先选 Line，仅最终属于 Direct 的 flow 恢复该绑定，其他 Line 不继承它。
+macOS 交给 Provider 的每条 flow 都带着系统已选的接口：应用自己绑定的接口（上述纯 link-local 绑定流已在接入前留在 Underlay），或未绑定时系统路由表为该目标选的接口（Tailnet、MagicDNS 与分域 VPN 地址走那个 VPN 的 utun，不走默认接口）。两者都是既有裁决，经认证且有长度上限的 metadata 传给 sing-box；Scenario 先选 Line，仅最终属于 Direct 的 flow 恢复该接口，其他 Line 不继承它。按名称连接、尚无地址的 flow 没有路由事实，沿用 generation 的默认接口。UDP 关联按整条 flow 取一次接口，同一 socket 发往不同路由的目标时以系统给 flow 的接口为准。
 
 本机 SOCKS5 由 Provider 持有 `127.0.0.1:<port>`，只接受本机无认证 TCP CONNECT 与
 UDP ASSOCIATE，不设置系统代理、不监听其他地址。每条连接在接入时取得当前 generation 的会话入口，与系统 flow
@@ -94,6 +98,7 @@ UDP ASSOCIATE，不设置系统代理、不监听其他地址。每条连接在�
 
 入口：[宿主](macos/Sources/XDial/TransparentProxyManager.swift)、
 [Provider](macos/TransparentProxyExtension/TransparentProxyProvider.swift)、
+[Underlay provider 放行策略](macos/Shared/UnderlayProviderFlowPolicy.swift)、
 [link-local 绑定策略](macos/Shared/TransparentProxyBoundLinkLocalPolicy.swift)、
 [flow metadata](macos/Shared/TransparentProxyFlowMetadata.swift)、
 [本机 SOCKS5](macos/TransparentProxyExtension/LocalSOCKSShareListener.swift)。
@@ -190,12 +195,12 @@ Direct 使用完整 Underlay 的解析语义，不寻找绕过既有 VPN 的“�
 
 | 输入 | 解析路径 |
 |---|---|
-| 已捕获的系统 / 应用 DNS flow | sing-box 裁决为 Direct 后，经 Direct dialer 转发原 UDP/TCP 查询字节到原 resolver endpoint；App socket 绑定了接口时（如 mDNSResponder 查询 utun 上的 MagicDNS）沿用该接口；响应校验事务 ID、问题和目标 |
+| 已捕获的系统 / 应用 DNS flow | sing-box 裁决为 Direct 后，经 Direct dialer 转发原 UDP/TCP 查询字节到原 resolver endpoint；沿用 flow 的系统接口（mDNSResponder 按 scoped resolver 绑到分域 VPN 的 utun；应用自带解析器直连 MagicDNS 时由路由表选到 utun），与 Direct 恢复接口一致；响应校验事务 ID、问题和目标 |
 | 无原始 flow 的盒内主动解析 | 使用 Apple `DNSServiceGetAddrInfo`，保留系统 scoped resolver、搜索域与既有叠加 |
 
 已被接管、等待 Provider 应答的查询不能再次交给 mDNSResponder。
-SOCKS5 UDP ASSOCIATE 不携带关联级元数据，绑定接口由 Provider 在关联的首个标记数据报中
-送达（patches/sing-box/0020），sing-box 读取后丢弃该数据报。
+SOCKS5 UDP ASSOCIATE 不携带关联级元数据，flow 的系统接口由 Provider 在关联的首个标记数据报中
+送达（patches/sing-box/0020、0021），sing-box 读取后丢弃该数据报。
 缺少原始上下文或校验失败不回落到重建查询、首选 resolver 裸 UDP 或公共 DNS。
 Provider 不读域名、不执行第二次 DNS 裁决。
 
@@ -429,8 +434,9 @@ connected，开启恢复的事务永远不能证明。系统会话状态不带�
 
 自动场景意图的瞬态失败保留 desired Scenario，按 2 / 5 / 10 秒最多重试三次，同 epoch
 重复事件不重置。自动 epoch 的 Switch 最终失败后，若 committed generation 的默认接口
-（名称与 index）已不在当前 Underlay 中，它无法被证明健康，升级为完整回滚与自动恢复，
-结果可能是停泊；旧默认接口仍在时保留旧 generation。显式连接 / 切换失败与终止错误
+（名称与 index）已不在当前 Underlay 中，或仍在却已不是当前默认接口（例如 VPN 撤掉全局
+路由后保留 utun），它的 Direct socket 仍绑在不再承载默认路径的接口上，无法被证明健康，
+升级为完整回滚与自动恢复，结果可能是停泊；旧接口仍是默认接口时保留旧 generation。显式连接 / 切换失败与终止错误
 不自动循环；显式断开立即取消所有恢复。重试进度、停泊、授予、延后、原始失败与断线历史
 均为结构化事实，Underlay 指纹不对外暴露。
 

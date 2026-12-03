@@ -380,18 +380,14 @@ enum UDPFlowSOCKSRelay {
         do {
             try await control.connect()
             stage = "udp-associate"
-            let boundInterface: String?
-            if channel.flow.isBound {
-                guard
-                    let interfaceName = channel.flow.interface?.name,
-                    !interfaceName.isEmpty
-                else {
-                    throw RelayError.invalidEndpoint
-                }
-                boundInterface = interfaceName
-            } else {
-                boundInterface = nil
+            let systemInterface = FlowSystemInterface(
+                isBound: channel.flow.isBound,
+                interfaceName: channel.flow.interface?.name
+            )
+            if systemInterface == .invalid {
+                throw RelayError.invalidEndpoint
             }
+            let boundInterface = systemInterface.name
             let relayEndpoint = try await associateUDP(
                 control,
                 credentials: ticket.credentials,
@@ -407,8 +403,8 @@ enum UDPFlowSOCKSRelay {
             if let boundInterface {
                 stage = "bound-association-marker"
                 // sing 的 SOCKS 服务端丢弃 UDP ASSOCIATE 的请求地址，只把首个
-                // 数据报的目标交给处理器。先发一个标记包携带绑定接口，sing-box
-                // 读取后丢弃它；之后的每个数据报才是 App 的真实流量。
+                // 数据报的目标交给处理器。先发一个标记包携带系统选定的接口，
+                // sing-box 读取后丢弃它；之后的每个数据报才是 App 的真实流量。
                 guard let marker =
                         TransparentProxyFlowMetadata.boundAssociationMarkerDatagram(
                             boundInterface: boundInterface

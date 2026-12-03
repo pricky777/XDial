@@ -221,40 +221,53 @@ enum TCPFlowSOCKSRelay {
         guard !host.isEmpty else {
             throw RelayError.invalidDestination
         }
-        let boundInterface: String?
-        if flow.isBound {
-            guard let interfaceName = flow.interface?.name,
-                  !interfaceName.isEmpty else {
-                throw RelayError.invalidDestination
-            }
-            boundInterface = interfaceName
-        } else {
-            boundInterface = nil
+        let encodedFlowMetadata = try encodeFlowMetadata(
+            hostname: flow.remoteHostname,
+            endpointHost: endpointHost,
+            isBound: flow.isBound,
+            interfaceName: flow.interface?.name
+        )
+        return RelayDestination(
+            host: host,
+            port: endpointPort.rawValue,
+            encodedFlowMetadata: encodedFlowMetadata
+        )
+    }
+
+    static func encodeFlowMetadata(
+        hostname: String?,
+        endpointHost: Network.NWEndpoint.Host,
+        isBound: Bool,
+        interfaceName: String?
+    ) throws -> Data? {
+        let systemInterface = FlowSystemInterface(
+            isBound: isBound,
+            interfaceName: interfaceName
+        )
+        if systemInterface == .invalid {
+            throw RelayError.invalidDestination
         }
-        let encodedFlowMetadata: Data?
-        if let boundInterface {
-            encodedFlowMetadata =
-                TransparentProxyFlowMetadata.encodeBoundFlow(
-                    hostname: flow.remoteHostname,
-                    endpointHost: endpointHost,
-                    boundInterface: boundInterface
-                )
-            guard encodedFlowMetadata != nil else {
-                throw RelayError.invalidDestination
-            }
-        } else {
-            encodedFlowMetadata = flow.remoteHostname.flatMap {
+        var encodedFlowMetadata = systemInterface.name.flatMap {
+            TransparentProxyFlowMetadata.encodeBoundFlow(
+                hostname: hostname,
+                endpointHost: endpointHost,
+                boundInterface: $0
+            )
+        }
+        if case .bound = systemInterface, encodedFlowMetadata == nil {
+            throw RelayError.invalidDestination
+        }
+        // A connect-by-name flow has no routed address yet; it keeps the
+        // generation's default interface.
+        if encodedFlowMetadata == nil {
+            encodedFlowMetadata = hostname.flatMap {
                 TransparentProxyFlowMetadata.encode(
                     hostname: $0,
                     endpointHost: endpointHost
                 )
             }
         }
-        return RelayDestination(
-            host: host,
-            port: endpointPort.rawValue,
-            encodedFlowMetadata: encodedFlowMetadata
-        )
+        return encodedFlowMetadata
     }
 
     static func start(_ connection: NWConnection) async throws {

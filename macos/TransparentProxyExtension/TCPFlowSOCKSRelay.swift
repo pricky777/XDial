@@ -244,30 +244,27 @@ enum TCPFlowSOCKSRelay {
             isBound: isBound,
             interfaceName: interfaceName
         )
-        if systemInterface == .invalid {
+        switch (systemInterface, endpointHost) {
+        case (.invalid, _):
             throw RelayError.invalidDestination
-        }
-        var encodedFlowMetadata = systemInterface.name.flatMap {
-            TransparentProxyFlowMetadata.encodeBoundFlow(
+        case (.none, _), (.routed, .name):
+            break
+        case let (.bound(name), _), let (.routed(name), _):
+            guard let encoded = TransparentProxyFlowMetadata.encodeBoundFlow(
                 hostname: hostname,
                 endpointHost: endpointHost,
-                boundInterface: $0
+                boundInterface: name
+            ) else {
+                throw RelayError.invalidDestination
+            }
+            return encoded
+        }
+        return hostname.flatMap {
+            TransparentProxyFlowMetadata.encode(
+                hostname: $0,
+                endpointHost: endpointHost
             )
         }
-        if case .bound = systemInterface, encodedFlowMetadata == nil {
-            throw RelayError.invalidDestination
-        }
-        // A connect-by-name flow has no routed address yet; it keeps the
-        // generation's default interface.
-        if encodedFlowMetadata == nil {
-            encodedFlowMetadata = hostname.flatMap {
-                TransparentProxyFlowMetadata.encode(
-                    hostname: $0,
-                    endpointHost: endpointHost
-                )
-            }
-        }
-        return encodedFlowMetadata
     }
 
     static func start(_ connection: NWConnection) async throws {
@@ -295,33 +292,33 @@ enum TCPFlowSOCKSRelay {
         }
     }
 
-    static func negotiateSOCKS(
-        _ connection: some SOCKSRelayStream,
-        credentials: SOCKSCredentials?,
+    static func connectRequest(
         host: String,
         port: UInt16,
-        encodedFlowMetadata: Data?
-    ) async throws {
-        let method: UInt8 = credentials == nil ? 0x00 : 0x02
-        try await send(Data([0x05, 0x01, method]), to: connection)
-        let greeting = try await receiveExactly(2, from: connection)
-        guard greeting == Data([0x05, method]) else {
-            throw RelayError.socksProtocol("authentication rejected")
-        }
-        if let credentials {
-            try await authenticate(credentials, connection: connection)
-        }
-
+        encodedFlowMetadata: Data?,
+        authenticated: Bool
+    ) throws -> Data {
         var request = Data([0x05, 0x01, 0x00])
+        var extendedMetadata: Data?
         if let encodedFlowMetadata {
-            guard !encodedFlowMetadata.isEmpty,
-                  encodedFlowMetadata.count <= 255
-            else {
+            guard !encodedFlowMetadata.isEmpty else {
                 throw RelayError.invalidDestination
             }
+            var destination = encodedFlowMetadata
+            if destination.count > 255 {
+                let magic = TransparentProxyFlowMetadata.boundFlowMetadataMagic
+                guard authenticated,
+                      destination.count <= TransparentProxyFlowMetadata.maximumBoundFlowMetadataLength,
+                      destination.starts(with: magic)
+                else {
+                    throw RelayError.invalidDestination
+                }
+                extendedMetadata = destination
+                destination = magic
+            }
             request.append(0x03)
-            request.append(UInt8(encodedFlowMetadata.count))
-            request.append(encodedFlowMetadata)
+            request.append(UInt8(destination.count))
+            request.append(destination)
         } else if let address = IPv4Address(host) {
             request.append(0x01)
             request.append(contentsOf: address.rawValue)
@@ -339,6 +336,36 @@ enum TCPFlowSOCKSRelay {
         }
         request.append(UInt8(port >> 8))
         request.append(UInt8(port & 0xff))
+        if let extendedMetadata {
+            request.append(UInt8(extendedMetadata.count >> 8))
+            request.append(UInt8(extendedMetadata.count & 0xff))
+            request.append(extendedMetadata)
+        }
+        return request
+    }
+
+    static func negotiateSOCKS(
+        _ connection: some SOCKSRelayStream,
+        credentials: SOCKSCredentials?,
+        host: String,
+        port: UInt16,
+        encodedFlowMetadata: Data?
+    ) async throws {
+        let request = try connectRequest(
+            host: host,
+            port: port,
+            encodedFlowMetadata: encodedFlowMetadata,
+            authenticated: credentials != nil
+        )
+        let method: UInt8 = credentials == nil ? 0x00 : 0x02
+        try await send(Data([0x05, 0x01, method]), to: connection)
+        let greeting = try await receiveExactly(2, from: connection)
+        guard greeting == Data([0x05, method]) else {
+            throw RelayError.socksProtocol("authentication rejected")
+        }
+        if let credentials {
+            try await authenticate(credentials, connection: connection)
+        }
         try await send(request, to: connection)
 
         let response = try await receiveExactly(4, from: connection)

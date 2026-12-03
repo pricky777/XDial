@@ -544,6 +544,45 @@ final class FlowSystemInterfaceTests: XCTestCase {
         XCTAssertNil(encoded)
     }
 
+    func testTCPRelayFramesRoutedMetadataPastSOCKSAddressLimit() throws {
+        let address = try XCTUnwrap(IPv6Address("fd7a:115c:a1e0::53"))
+        let label = String(repeating: "a", count: 63)
+        for hostnameLength in [225, 226, 230] {
+            let hostname = [label, label, label, String(repeating: "b", count: hostnameLength - 192)]
+                .joined(separator: ".")
+            let encoded = try XCTUnwrap(TCPFlowSOCKSRelay.encodeFlowMetadata(
+                hostname: hostname,
+                endpointHost: .ipv6(address),
+                isBound: false,
+                interfaceName: "utun12"
+            ))
+            XCTAssertEqual(encoded.count, hostnameLength + 30)
+            XCTAssertEqual(encoded.subdata(in: 23 ..< 23 + hostnameLength), Data(hostname.utf8))
+            XCTAssertEqual(encoded.suffix(6), Data("utun12".utf8))
+
+            let request = try TCPFlowSOCKSRelay.connectRequest(
+                host: hostname,
+                port: 443,
+                encodedFlowMetadata: encoded,
+                authenticated: true
+            )
+            if encoded.count == 255 {
+                XCTAssertEqual(request, Data([5, 1, 0, 3, 255]) + encoded + Data([1, 187]))
+            } else {
+                XCTAssertEqual(
+                    request,
+                    Data([5, 1, 0, 3, 4, 0, 0x58, 0x44, 2, 1, 187, 1, UInt8(encoded.count - 256)]) + encoded
+                )
+                XCTAssertThrowsError(try TCPFlowSOCKSRelay.connectRequest(
+                    host: hostname,
+                    port: 443,
+                    encodedFlowMetadata: encoded,
+                    authenticated: false
+                ))
+            }
+        }
+    }
+
     func testTCPRelayFailsClosedForBoundFlowWithoutEncodableMetadata() {
         XCTAssertThrowsError(
             try TCPFlowSOCKSRelay.encodeFlowMetadata(

@@ -199,7 +199,8 @@ enum TransparentProxyApplicationCredentialDecision: Equatable {
 
 enum TransparentProxyFlowMetadata {
     private static let addressMetadataMagic = Data([0x00, 0x58, 0x44, 0x01])
-    private static let boundFlowMetadataMagic = Data([0x00, 0x58, 0x44, 0x02])
+    static let boundFlowMetadataMagic = Data([0x00, 0x58, 0x44, 0x02])
+    static let maximumBoundFlowMetadataLength = 292
     private static let hasEndpointFlag: UInt8 = 1 << 0
     private static let hasHostnameFlag: UInt8 = 1 << 1
     private static let hasBoundInterfaceFlag: UInt8 = 1 << 2
@@ -379,7 +380,7 @@ enum TransparentProxyFlowMetadata {
         encoded.append(UInt8(interfaceBytes.count))
         encoded.append(interfaceBytes)
 
-        guard encoded.count <= 255 else {
+        guard encoded.count <= maximumBoundFlowMetadataLength else {
             return nil
         }
         return encoded

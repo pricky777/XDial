@@ -1,0 +1,74 @@
+--- a/protocol/socks/inbound.go
++++ b/protocol/socks/inbound.go
+@@ -82,7 +82,11 @@
+ 			h.routeXDialUDP(ctx, association, packets, metadata, onClose)
+ 		}
+ 	}
+-	err := socks.HandleConnectionEx(ctx, conn, std_bufio.NewReader(conn), h.authenticator, adapter.NewUpstreamHandler(metadata, h.newUserConnection, packetHandler), packetListener, h.udpTimeout, metadata.Source, onClose)
++	reader := std_bufio.NewReader(conn)
++	connectionHandler := func(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++		h.newUserConnection(ctx, conn, reader, metadata, onClose)
++	}
++	err := socks.HandleConnectionEx(ctx, conn, reader, h.authenticator, adapter.NewUpstreamHandler(metadata, connectionHandler, packetHandler), packetListener, h.udpTimeout, metadata.Source, onClose)
+ 	N.CloseOnHandshakeFailure(conn, onClose, err)
+ 	if err != nil {
+ 		if E.IsClosedOrCanceled(err) {
+@@ -93,11 +97,11 @@
+ 	}
+ }
+ 
+-func (h *Inbound) newUserConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++func (h *Inbound) newUserConnection(ctx context.Context, conn net.Conn, reader *std_bufio.Reader, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+ 	metadata.Inbound = h.Tag()
+ 	metadata.InboundType = h.Type()
+ 	if h.xdialFlowMetadata {
+-		encoded, err := applyXDialFlowMetadata(&metadata)
++		encoded, err := applyXDialTCPFlowMetadata(&metadata, reader, h.authenticator != nil)
+ 		if encoded && err != nil {
+ 			N.CloseOnHandshakeFailure(conn, onClose, err)
+ 			h.logger.ErrorContext(ctx, "reject invalid XDial flow metadata")
+--- a/protocol/socks/xdial_flow_metadata.go
++++ b/protocol/socks/xdial_flow_metadata.go
+@@ -2,6 +2,8 @@
+ 
+ import (
+ 	"bytes"
++	"encoding/binary"
++	"io"
+ 	"net/netip"
+ 	"strings"
+ 	"unicode/utf8"
+@@ -17,7 +19,33 @@
+ )
+ 
+ const xdialBoundInterfaceFlag = byte(1 << 2)
++const xdialMaximumBoundFlowMetadataLength = 292
+ 
++func applyXDialTCPFlowMetadata(metadata *adapter.InboundContext, reader io.Reader, authenticated bool) (bool, error) {
++	if metadata.Destination.Fqdn != string(xdialBoundFlowMetadataMagic) {
++		return applyXDialFlowMetadata(metadata)
++	}
++	if !authenticated {
++		return true, E.New("extended XDial flow metadata requires authentication")
++	}
++	var lengthBytes [2]byte
++	if _, err := io.ReadFull(reader, lengthBytes[:]); err != nil {
++		return true, err
++	}
++	length := int(binary.BigEndian.Uint16(lengthBytes[:]))
++	if length <= 255 || length > xdialMaximumBoundFlowMetadataLength {
++		return true, E.New("invalid extended XDial flow metadata length")
++	}
++	raw := make([]byte, length)
++	if _, err := io.ReadFull(reader, raw); err != nil {
++		return true, err
++	}
++	if !bytes.HasPrefix(raw, xdialBoundFlowMetadataMagic) || raw[len(xdialBoundFlowMetadataMagic)]&1 == 0 {
++		return true, E.New("invalid extended XDial bound flow metadata")
++	}
++	return true, applyXDialBoundFlowMetadata(metadata, raw)
++}
++
+ // applyXDialFlowMetadata validates the authenticated loopback relay's bounded
+ // SOCKS destination envelope and preserves both the original IP endpoint and
+ // trusted hostname. The matched route resolve action owns any family fallback.

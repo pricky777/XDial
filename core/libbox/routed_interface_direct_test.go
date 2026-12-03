@@ -3,10 +3,14 @@
 package libbox
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +30,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	socksclient "github.com/sagernet/sing/protocol/socks"
+	"github.com/sagernet/sing/protocol/socks/socks5"
 )
 
 type routedInterfaceDialCapture struct {
@@ -170,4 +175,67 @@ func TestTransparentSOCKSTCPCarriesRoutedUtunInterfaceToDirect(t *testing.T) {
 	case <-dialCtx.Done():
 		t.Fatal("timed out waiting for direct dial capture")
 	}
+
+	t.Run("extended metadata retains the domain and IPv6 endpoint", func(t *testing.T) {
+		const (
+			port          = 443
+			interfaceName = "utun12345678901"
+		)
+		label := strings.Repeat("a", 63)
+		hostname := strings.Join([]string{label, label, label, strings.Repeat("b", 61)}, ".")
+		address := netip.MustParseAddr("fd7a:115c:a1e0::53")
+		marker := []byte{0x00, 0x58, 0x44, 0x02}
+		envelope := append(bytes.Clone(marker), 0x07, 0x04)
+		envelope = append(envelope, address.AsSlice()...)
+		envelope = append(envelope, byte(len(hostname)))
+		envelope = append(envelope, hostname...)
+		envelope = append(envelope, byte(len(interfaceName)))
+		envelope = append(envelope, interfaceName...)
+		if len(envelope) != 292 {
+			t.Fatalf("expected a maximum-length envelope, got %d bytes", len(envelope))
+		}
+
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", ingressPort), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(conn)
+		if err := socks5.WriteAuthRequest(conn, socks5.AuthRequest{Methods: []byte{socks5.AuthTypeUsernamePassword}}); err != nil {
+			t.Fatal(err)
+		}
+		if response, err := socks5.ReadAuthResponse(reader); err != nil || response.Method != socks5.AuthTypeUsernamePassword {
+			t.Fatalf("SOCKS5 greeting: %+v, %v", response, err)
+		}
+		if err := socks5.WriteUsernamePasswordAuthRequest(conn, socks5.UsernamePasswordAuthRequest{Username: "test-app", Password: "fixture"}); err != nil {
+			t.Fatal(err)
+		}
+		if response, err := socks5.ReadUsernamePasswordAuthResponse(reader); err != nil || response.Status != socks5.UsernamePasswordStatusSuccess {
+			t.Fatalf("SOCKS5 authentication: %+v, %v", response, err)
+		}
+		var request bytes.Buffer
+		if err := socks5.WriteRequest(&request, socks5.Request{Command: socks5.CommandConnect, Destination: M.Socksaddr{Fqdn: string(marker), Port: port}}); err != nil {
+			t.Fatal(err)
+		}
+		request.Write(binary.BigEndian.AppendUint16(nil, uint16(len(envelope))))
+		request.Write(envelope)
+		if _, err := request.WriteTo(conn); err != nil {
+			t.Fatal(err)
+		}
+		if response, err := socks5.ReadResponse(reader); err != nil || response.ReplyCode != socks5.ReplyCodeSuccess {
+			t.Fatalf("SOCKS5 CONNECT with extended metadata: %+v, %v", response, err)
+		}
+		select {
+		case got := <-captures:
+			wantDest := M.SocksaddrFrom(address, port)
+			if got.network != N.NetworkTCP || got.destination != wantDest || got.boundInterface != interfaceName || got.domain != hostname {
+				t.Fatalf("unexpected direct dial capture: %+v (want dest=%s boundInterface=%s domain=%s)", got, wantDest, interfaceName, hostname)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for direct dial capture")
+		}
+	})
 }

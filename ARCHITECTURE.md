@@ -80,7 +80,7 @@ IPv6 接口地址（临时地址在稳定网络上轮换）不进入比较；Pro
 只排除当前 XDial 会话自己登记的接口，不按名称前缀筛选、不取首候选、不生成 outbound
 `bind_interface`。缺失或不一致的快照不能启动连接。
 
-macOS 交给 Provider 的每条 flow 都带着系统已选的接口：应用自己绑定的接口（上述纯 link-local 绑定流已在接入前留在 Underlay），或未绑定时系统路由表为该目标选的接口（Tailnet、MagicDNS 与分域 VPN 地址走那个 VPN 的 utun，不走默认接口）。两者都是既有裁决，经认证且有长度上限的 metadata 传给 sing-box；Scenario 先选 Line，仅最终属于 Direct 的 flow 恢复该接口，其他 Line 不继承它。按名称连接、尚无地址的 flow 没有路由事实，沿用 generation 的默认接口。UDP 关联按整条 flow 取一次接口，同一 socket 发往不同路由的目标时以系统给 flow 的接口为准。
+macOS 交给 Provider 的每条 flow 都带着系统已选的接口：应用自己绑定的接口（上述纯 link-local 绑定流已在接入前留在 Underlay），或未绑定时系统路由表为该目标选的接口（Tailnet、MagicDNS 与分域 VPN 地址走那个 VPN 的 utun，不走默认接口）。两者都是既有裁决，经认证且有长度上限的 metadata 传给 sing-box；Scenario 先选 Line，仅最终属于 Direct 的 flow 恢复该接口，其他 Line 不继承它。TCP metadata 超过 SOCKS 地址字段的 255 字节时，仅在认证的内部 CONNECT 握手中追加有界帧，保留原始域名、地址和接口。按名称连接、尚无地址的 flow 没有路由事实，沿用 generation 的默认接口。UDP 关联按整条 flow 取一次接口，同一 socket 发往不同路由的目标时以系统给 flow 的接口为准。
 
 本机 SOCKS5 由 Provider 持有 `127.0.0.1:<port>`，只接受本机无认证 TCP CONNECT 与
 UDP ASSOCIATE，不设置系统代理、不监听其他地址。每条连接在接入时取得当前 generation 的会话入口，与系统 flow

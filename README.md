@@ -1,5 +1,10 @@
 # XDial
 
+> [!NOTE]
+> **使用与协作说明**：本仓库是心动公司完全内部使用的工具，仅限公司内部研发与使用，不对外提供支持，也不接受外部功能 PR。如果你有定制或二次开发需求，欢迎按 [MIT 协议](LICENSE) 自行 fork 出去修改和维护。
+>
+> **Notice**: This repository is maintained strictly for internal use at XD. We do not provide external support or accept external feature PRs. You are welcome to fork this repository under the [MIT License](LICENSE) for your own modifications.
+
 macOS 菜单栏网络分流工具。场景将规则绑定到线路，统一决定 DNS 与连接出口；支持 Direct、
 AnyConnect、Tailscale 及 sing-box 代理协议。iOS / tvOS 共用 Go 核心。
 

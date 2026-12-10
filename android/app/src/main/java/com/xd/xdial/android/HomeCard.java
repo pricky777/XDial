@@ -9,7 +9,7 @@ import org.json.*;
 import java.util.*;
 
 final class HomeCard {
- static JSONObject byId(JSONArray items,String id){if(items!=null)for(int index=0;index<items.length();index++){JSONObject item=items.optJSONObject(index);if(item!=null&&id.equals(item.optString("id")))return item;}return new JSONObject();}
+ static JSONObject byId(JSONArray items,String id){if(items!=null){for(int index=0;index<items.length();index++){JSONObject item=items.optJSONObject(index);if(item!=null&&id.equals(item.optString("id"))){return item;}}}return new JSONObject();}
  private static final class Target {
   final String key,name;
   final boolean direct;

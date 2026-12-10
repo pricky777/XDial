@@ -30,7 +30,7 @@ final class CompanySeed {
  static String initialProfile(Context context)throws Exception{
   PackageInfo install=context.getPackageManager().getPackageInfo(context.getPackageName(),0);
   if(install.firstInstallTime!=install.lastUpdateTime)return "";
-  try{String profile=bundledProfile(context);if(!profile.isEmpty())Libbox.newProfileLibrary(profile);return profile;}
+  try{String profile=bundledProfile(context);if(!profile.isEmpty()){Libbox.newProfileLibrary(profile);}return profile;}
   catch(Exception invalid){Log.w("XDialSeed","Bundled seed rejected; starting empty");return "";}
  }
 

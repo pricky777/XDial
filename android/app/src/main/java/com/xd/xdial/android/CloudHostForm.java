@@ -57,7 +57,7 @@ public final class CloudHostForm {
   form.foot(t("支持 Ubuntu 20.04+ 和 Debian 12+（amd64、arm64），需要 root 或 sudo 权限。密码和私钥仅在本机内存中用于本次设置，不会保存或写入日志。","Ubuntu 20.04+ and Debian 12+ (amd64, arm64) with root or sudo access are supported. The password and private key are used only in this device’s memory for this setup; they are never saved or logged."));
   for(EditText field:new EditText[]{address,port,user,password,key,passphrase})field.addTextChangedListener(new TextWatcher(){
    public void beforeTextChanged(CharSequence value,int start,int count,int after){}
-   public void onTextChanged(CharSequence value,int start,int before,int count){if(field==key)keyRevision++;changed();}
+   public void onTextChanged(CharSequence value,int start,int before,int count){if(field==key){keyRevision++;}changed();}
    public void afterTextChanged(Editable value){}
   });
   String passwordName=t("密码","Password"),keyName=t("私钥","Private key");method.setText(passwordName);authRow.setContentDescription(authTitle+": "+passwordName);
@@ -78,7 +78,7 @@ public final class CloudHostForm {
  public View view(){return root;}
  public void onChange(Runnable callback){listener=callback;}
  private int portNumber(){try{return Integer.parseInt(port.getText().toString());}catch(NumberFormatException invalid){return -1;}}
- private static boolean hasText(CharSequence value){for(int index=0;index<value.length();index++)if(!Character.isWhitespace(value.charAt(index))&&!Character.isSpaceChar(value.charAt(index)))return true;return false;}
+ private static boolean hasText(CharSequence value){for(int index=0;index<value.length();index++){if(!Character.isWhitespace(value.charAt(index))&&!Character.isSpaceChar(value.charAt(index))){return true;}}return false;}
  public boolean valid(){int number=portNumber();return hasText(address.getText())&&hasText(user.getText())&&number>=1&&number<=65535&&(useKey?hasText(key.getText()):password.length()>0);}
  public JSONObject target(String fingerprint)throws JSONException{
   int number=portNumber();JSONObject target=new JSONObject().put("host",address.getText().toString().trim()).put("port",number<0?22:number).put("user",user.getText().toString().trim());
@@ -101,7 +101,7 @@ public final class CloudHostForm {
  }
  public static final class KeyPicker extends Fragment {
   private CloudHostForm form;private long revision;
-  private void remove(){if(isAdded())getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();form=null;}
+  private void remove(){if(isAdded()){getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();}form=null;}
   @Override public void onActivityResult(int request,int result,Intent data){
    CloudHostForm owner=form;remove();
    if(request!=1||result!=Activity.RESULT_OK||data==null||data.getData()==null||owner==null||owner.keyRevision!=revision)return;

@@ -313,7 +313,8 @@ func (l *Libbox) syncAnyConnectCapability(c *anyConnectRuntimeCapability) {
 		return
 	}
 	snapshot := c.snapshot()
-	l.bridge, l.session, l.anyConnectLine = snapshot.bridge, snapshot.session, snapshot.line
+	l.setBridgeLocked(snapshot.bridge)
+	l.session, l.anyConnectLine = snapshot.session, snapshot.line
 	l.dnsJSON = snapshot.dnsJSON
 	if snapshot.session != nil {
 		l.lastError = ""
@@ -324,9 +325,18 @@ func (l *Libbox) syncAnyConnectCapability(c *anyConnectRuntimeCapability) {
 func (l *Libbox) notifyAnyConnectCapability(c *anyConnectRuntimeCapability, state string, attempt int) {
 	l.mu.Lock()
 	active := l.running && !l.cleaning && l.activeAnyConnectCapability == c
+	closeCode := ""
+	if state == "line_reconnecting" {
+		closeCode = anyConnectCloseCode(l.anyConnectDiagnostics)
+	}
 	l.mu.Unlock()
 	if active {
-		l.notifyStatus(anyConnectLineStatusJSON(state, attempt, maxAnyConnectReconnectAttempts))
+		l.notifyStatus(anyConnectLineStatusJSONWithCloseCode(
+			state,
+			attempt,
+			maxAnyConnectReconnectAttempts,
+			closeCode,
+		))
 	}
 }
 

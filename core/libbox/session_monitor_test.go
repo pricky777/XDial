@@ -296,12 +296,32 @@ func runSessionMonitor(l *Libbox, generation uint64, cSess *session.ConnSession)
 func TestSessionMonitorUnexpectedCloseCleansStateAndReportsInOrder(t *testing.T) {
 	cb := &sessionMonitorCallback{}
 	l := &Libbox{cb: cb, platform: &xdPlatformInterface{}}
-	cSess := &session.ConnSession{CloseChan: make(chan struct{})}
+	cSess := newStartTestSession()
 	generation := installMonitoredSession(l, cSess)
 	done := runSessionMonitor(l, generation, cSess)
 
-	close(cSess.CloseChan)
-	<-done
+	stop := sync.OnceFunc(func() {
+		close(cSess.CloseChan)
+		<-done
+	})
+	defer stop()
+	l.bridge.Start(cSess)
+	conn, err := l.bridge.DialUDP(nil, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 53), Port: 53})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("bridge diagnostics")); err != nil {
+		t.Fatal(err)
+	}
+	var sentBytes uint64
+	select {
+	case payload := <-cSess.PayloadOutTLS:
+		sentBytes = uint64(len(payload.Data))
+	case <-time.After(time.Second):
+		t.Fatal("no packet reached the tunnel")
+	}
+	stop()
 
 	if l.IsRunning() {
 		t.Fatal("unexpectedly closed session must not remain running")
@@ -319,6 +339,10 @@ func TestSessionMonitorUnexpectedCloseCleansStateAndReportsInOrder(t *testing.T)
 	}
 	if diagnosticState.LastError != unexpectedSessionCloseError {
 		t.Fatalf("last error = %q, want %q", diagnosticState.LastError, unexpectedSessionCloseError)
+	}
+	if diagnosticState.HandshakeCompleted || diagnosticState.Bridge.UpPackets != 1 || diagnosticState.Bridge.UpBytes != sentBytes {
+		t.Fatalf("final bridge stats = %+v, handshake = %v; want 1 packet, %d bytes, no live handshake",
+			diagnosticState.Bridge, diagnosticState.HandshakeCompleted, sentBytes)
 	}
 
 	events := cb.snapshot()
@@ -762,5 +786,24 @@ func TestStartReportsRecoverableNetworkErrorsSeparatelyFromAuthentication(t *tes
 		if len(events) != 1 || events[0].code != tc.code {
 			t.Errorf("startup failure %v: got events %+v, want code %d", tc.err, events, tc.code)
 		}
+	}
+}
+
+func TestAnyConnectLineStatusJSONIncludesSafeCloseCodeOnlyWhenPresent(t *testing.T) {
+	dpdDiag := json.RawMessage(`{"close":{"code":"tls-dpd-timeout"}}`)
+	if got := anyConnectCloseCode(dpdDiag); got != "tls-dpd-timeout" {
+		t.Fatalf("anyConnectCloseCode(dpd) = %q, want tls-dpd-timeout", got)
+	}
+	if got := anyConnectCloseCode(json.RawMessage(`{"close":{"code":"unexpected-freeform"}}`)); got != "" {
+		t.Fatalf("anyConnectCloseCode(unknown) = %q, want empty", got)
+	}
+
+	withCode := anyConnectLineStatusJSONWithCloseCode("line_reconnecting", 1, 3, "tls-dpd-timeout")
+	if !strings.Contains(withCode, `"close_code":"tls-dpd-timeout"`) {
+		t.Fatalf("status with close code = %s", withCode)
+	}
+	withoutCode := anyConnectLineStatusJSON("line_connected", 1, 3)
+	if strings.Contains(withoutCode, "close_code") {
+		t.Fatalf("status without close code unexpectedly contains close_code: %s", withoutCode)
 	}
 }

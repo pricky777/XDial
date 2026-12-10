@@ -171,6 +171,7 @@ type Libbox struct {
 	traffic               trafficCounter
 	stateLocks            []*os.File
 	anyConnectDiagnostics stdjson.RawMessage
+	lastBridgeStats       engine.VPNBridgeStats
 	anyConnectLine        *anyConnectLineRuntime
 	anyConnectConfig      engine.VPNConfig
 	// anyConnectRuntimeIdentity is an opaque, Provider-memory-only identity
@@ -208,6 +209,10 @@ type Libbox struct {
 	switchRetireDone            chan struct{}
 	anyConnectRetryDelays       []time.Duration
 	recoveryGate                lineRecoveryGate
+	outboundProbesMu            sync.Mutex
+	outboundProbeCancels        map[string]map[uint64]context.CancelFunc
+	cancelledOutboundProbes     map[string]uint64
+	nextOutboundProbeSeq        uint64
 	probeOutboundAddressFunc    func(
 		context.Context,
 		adapter.Outbound,
@@ -643,13 +648,102 @@ var outboundAddressProbeEndpointsByFamily = map[string][]outboundAddressProbeEnd
 	},
 }
 
+const maxCancelledOutboundProbeIDs = 64
+
 // ProbeOutboundIP fetches a public address through one exact running outbound.
 // Both endpoints are fixed so provider messages cannot turn this into an
 // arbitrary network fetch primitive. The named HTTPS endpoint is the primary
 // reachability/address assertion; the numeric HTTPS endpoint keeps the probe
 // usable when an enterprise tunnel DNS server cannot resolve public names.
 func (l *Libbox) ProbeOutboundIP(outboundTag string, timeoutMS int) (string, error) {
-	return l.probeOutboundIP(outboundTag, "", outboundAddressProbeEndpoints, timeoutMS)
+	return l.probeOutboundIPWithID(outboundTag, "", "", outboundAddressProbeEndpoints, timeoutMS)
+}
+
+// ProbeOutboundIPCancellable is ProbeOutboundIP scoped to a caller-chosen
+// probeID so cancelling an acceptance run in the host app immediately aborts
+// in-flight probes in the extension instead of letting stale probes linger.
+func (l *Libbox) ProbeOutboundIPCancellable(
+	outboundTag,
+	probeID string,
+	timeoutMS int,
+) (string, error) {
+	return l.probeOutboundIPWithID(outboundTag, probeID, "", outboundAddressProbeEndpoints, timeoutMS)
+}
+
+// CancelOutboundProbes cancels every in-flight ProbeOutboundIPCancellable call
+// sharing probeID and rejects any late-arriving probe carrying the same ID.
+func (l *Libbox) CancelOutboundProbes(probeID string) {
+	probeID = strings.TrimSpace(probeID)
+	if probeID == "" {
+		return
+	}
+	l.outboundProbesMu.Lock()
+	if l.cancelledOutboundProbes == nil {
+		l.cancelledOutboundProbes = make(map[string]uint64)
+	}
+	l.nextOutboundProbeSeq++
+	l.cancelledOutboundProbes[probeID] = l.nextOutboundProbeSeq
+	if len(l.cancelledOutboundProbes) > maxCancelledOutboundProbeIDs {
+		var oldestKey string
+		var oldestSeq uint64
+		for key, seq := range l.cancelledOutboundProbes {
+			if oldestKey == "" || seq < oldestSeq {
+				oldestKey = key
+				oldestSeq = seq
+			}
+		}
+		if oldestKey != "" {
+			delete(l.cancelledOutboundProbes, oldestKey)
+		}
+	}
+	active := l.outboundProbeCancels[probeID]
+	delete(l.outboundProbeCancels, probeID)
+	l.outboundProbesMu.Unlock()
+
+	for _, cancel := range active {
+		cancel()
+	}
+}
+
+func (l *Libbox) registerOutboundProbe(
+	probeID string,
+	parent context.Context,
+) (context.Context, func(), bool) {
+	probeID = strings.TrimSpace(probeID)
+	if probeID == "" {
+		return parent, func() {}, false
+	}
+	l.outboundProbesMu.Lock()
+	if _, alreadyCancelled := l.cancelledOutboundProbes[probeID]; alreadyCancelled {
+		l.outboundProbesMu.Unlock()
+		return nil, func() {}, true
+	}
+	probeCtx, cancel := context.WithCancel(parent)
+	l.nextOutboundProbeSeq++
+	seq := l.nextOutboundProbeSeq
+	if l.outboundProbeCancels == nil {
+		l.outboundProbeCancels = make(map[string]map[uint64]context.CancelFunc)
+	}
+	group := l.outboundProbeCancels[probeID]
+	if group == nil {
+		group = make(map[uint64]context.CancelFunc)
+		l.outboundProbeCancels[probeID] = group
+	}
+	group[seq] = cancel
+	l.outboundProbesMu.Unlock()
+
+	unregister := func() {
+		l.outboundProbesMu.Lock()
+		if group := l.outboundProbeCancels[probeID]; group != nil {
+			delete(group, seq)
+			if len(group) == 0 {
+				delete(l.outboundProbeCancels, probeID)
+			}
+		}
+		l.outboundProbesMu.Unlock()
+		cancel()
+	}
+	return probeCtx, unregister, false
 }
 
 // ProbeOutboundIPForFamily fetches one public address of the requested family
@@ -665,7 +759,7 @@ func (l *Libbox) ProbeOutboundIPForFamily(
 	if !loaded {
 		return "", fmt.Errorf("address family must be ipv4 or ipv6")
 	}
-	return l.probeOutboundIP(outboundTag, addressFamily, endpoints, timeoutMS)
+	return l.probeOutboundIPWithID(outboundTag, "", addressFamily, endpoints, timeoutMS)
 }
 
 // borrowRunningOutbound leases one outbound of the running generation for a
@@ -707,8 +801,9 @@ func (l *Libbox) borrowRunningOutbound(outboundTag string, timeoutMS int) (
 	return outbound, ctx, release, l.boxGeneration, nil
 }
 
-func (l *Libbox) probeOutboundIP(
+func (l *Libbox) probeOutboundIPWithID(
 	outboundTag string,
+	probeID string,
 	addressFamily string,
 	endpoints []outboundAddressProbeEndpoint,
 	timeoutMS int,
@@ -718,6 +813,11 @@ func (l *Libbox) probeOutboundIP(
 		return "", err
 	}
 	defer release()
+	probeCtx, unregisterProbe, alreadyCancelled := l.registerOutboundProbe(probeID, ctx)
+	if alreadyCancelled {
+		return "", fmt.Errorf("outbound address probe cancelled: %w", context.Canceled)
+	}
+	defer unregisterProbe()
 	l.mu.Lock()
 	probe := l.probeOutboundAddressFunc
 	l.mu.Unlock()
@@ -727,10 +827,13 @@ func (l *Libbox) probeOutboundIP(
 
 	if addressFamily != "" {
 		key := outboundTag + "/" + addressFamily
-		address, winner, err := raceOutboundAddresses(ctx, outbound, endpoints,
+		address, winner, err := raceOutboundAddresses(probeCtx, outbound, endpoints,
 			addressFamily, addressProbePolicy.preference(key), probe, addressProbePolicy)
 		if !l.probeGenerationIsCurrent(generation) {
 			return "", fmt.Errorf("connection changed during outbound address probe")
+		}
+		if probeCtx.Err() == context.Canceled && ctx.Err() == nil {
+			return "", fmt.Errorf("outbound address probe cancelled: %w", context.Canceled)
 		}
 		if err == nil {
 			addressProbePolicy.remember(key, winner)
@@ -739,7 +842,7 @@ func (l *Libbox) probeOutboundIP(
 	}
 
 	address, probeErr := raceLegacyOutboundAddresses(
-		ctx,
+		probeCtx,
 		outbound,
 		endpoints,
 		legacyAddressProbeStagger,
@@ -747,6 +850,9 @@ func (l *Libbox) probeOutboundIP(
 	)
 	if !l.probeGenerationIsCurrent(generation) {
 		return "", fmt.Errorf("connection changed during outbound address probe")
+	}
+	if probeCtx.Err() == context.Canceled && ctx.Err() == nil {
+		return "", fmt.Errorf("outbound address probe cancelled: %w", context.Canceled)
 	}
 	if probeErr != nil {
 		return "", fmt.Errorf("outbound address probe failed: %w", probeErr)
@@ -1295,6 +1401,7 @@ func (l *Libbox) Diagnostics() string {
 		TunInBytes:            platform.TunInBytes,
 		TunOutPackets:         platform.TunOutPackets,
 		TunOutBytes:           platform.TunOutBytes,
+		Bridge:                l.lastBridgeStats,
 		AnyConnectOutbound:    runtimeSnapshot.AnyConnectOutbound,
 		UnderlayDNS:           runtimeSnapshot.UnderlayDNS,
 		EnterpriseDNS:         runtimeSnapshot.EnterpriseDNS,
@@ -1317,6 +1424,15 @@ func (l *Libbox) Diagnostics() string {
 		return `{"running":false,"last_error":"diagnostics encoding failed"}`
 	}
 	return string(data)
+}
+
+func (l *Libbox) setBridgeLocked(bridge *engine.VPNBridge) {
+	if bridge != nil {
+		l.lastBridgeStats = engine.VPNBridgeStats{}
+	} else if l.bridge != nil {
+		l.lastBridgeStats = l.bridge.Stats()
+	}
+	l.bridge = bridge
 }
 
 // Start 连接 AnyConnect 服务端,起 gVisor 网桥,再用 configJSON 启动进程内 sing-box。
@@ -1531,6 +1647,7 @@ func (l *Libbox) coldStart(
 	l.lastError = ""
 	l.dnsJSON = ""
 	l.anyConnectDiagnostics = nil
+	l.lastBridgeStats = engine.VPNBridgeStats{}
 	l.anyConnectLine = nil
 	l.anyConnectConfig = engine.VPNConfig{}
 	l.anyConnectRuntimeIdentity = ""
@@ -1741,14 +1858,14 @@ func (l *Libbox) coldStart(
 				l.tailscaleEndpointTag = tailscaleSpec.endpointTag
 			}
 			if capability != nil {
-				l.bridge = capabilitySnapshot.bridge
+				l.setBridgeLocked(capabilitySnapshot.bridge)
 				l.session = capabilitySnapshot.session
 				l.anyConnectLine = capabilitySnapshot.line
 				l.anyConnectConfig = capabilitySnapshot.config
 				l.anyConnectRuntimeIdentity = runtimeIdentity
 				l.dnsJSON = capabilitySnapshot.dnsJSON
 			} else {
-				l.bridge = nil
+				l.setBridgeLocked(nil)
 				l.session = nil
 			}
 			l.generation++
@@ -2914,7 +3031,7 @@ func (l *Libbox) CommitPreparedSwitch() error {
 	l.activeAnyConnectCapability = candidate.anyConnectCapability
 	if candidate.anyConnectCapability != nil {
 		snapshot := candidate.anyConnectCapability.snapshot()
-		l.bridge = snapshot.bridge
+		l.setBridgeLocked(snapshot.bridge)
 		l.session = snapshot.session
 		l.anyConnectLine = snapshot.line
 		l.anyConnectConfig = snapshot.config
@@ -2931,7 +3048,8 @@ func (l *Libbox) CommitPreparedSwitch() error {
 		if previousAnyConnect != nil {
 			l.generation++
 		}
-		l.bridge = nil
+		l.setBridgeLocked(nil)
+		l.lastBridgeStats = engine.VPNBridgeStats{}
 		l.session = nil
 		l.dnsJSON = ""
 		l.anyConnectLine = nil
@@ -3266,7 +3384,7 @@ func (l *Libbox) monitorSession(generation uint64, cSess *session.ConnSession) {
 		l.mu.Unlock()
 		return
 	}
-	l.bridge = nil
+	l.setBridgeLocked(nil)
 	l.session = nil
 	l.dnsJSON = "[]"
 	l.anyConnectDiagnostics = anyConnectDiagnostics
@@ -3331,10 +3449,14 @@ func (l *Libbox) reconnectAnyConnect(
 		if err != nil {
 			return false
 		}
-		l.notifyStatus(anyConnectLineStatusJSON(
+		l.mu.Lock()
+		closeCode := anyConnectCloseCode(l.anyConnectDiagnostics)
+		l.mu.Unlock()
+		l.notifyStatus(anyConnectLineStatusJSONWithCloseCode(
 			"line_reconnecting",
 			attempt,
 			maxAnyConnectReconnectAttempts,
+			closeCode,
 		))
 
 		vpnInfo, err := reconnectVPNClient(l.vpn, config)
@@ -3400,7 +3522,7 @@ func (l *Libbox) reconnectAnyConnect(
 		} else {
 			line.activate(bridge, dnsServers)
 		}
-		l.bridge = bridge
+		l.setBridgeLocked(bridge)
 		l.session = cSess
 		l.dnsJSON = dnsJSON
 		l.lastError = ""
@@ -3446,16 +3568,27 @@ func anyConnectLineStatusJSON(
 	attempt,
 	maxAttempts int,
 ) string {
+	return anyConnectLineStatusJSONWithCloseCode(status, attempt, maxAttempts, "")
+}
+
+func anyConnectLineStatusJSONWithCloseCode(
+	status string,
+	attempt,
+	maxAttempts int,
+	closeCode string,
+) string {
 	data, err := stdjson.Marshal(struct {
 		Status      string `json:"status"`
 		LineType    string `json:"line_type"`
 		Attempt     int    `json:"attempt"`
 		MaxAttempts int    `json:"max_attempts"`
+		CloseCode   string `json:"close_code,omitempty"`
 	}{
 		Status:      status,
 		LineType:    "vpn",
 		Attempt:     attempt,
 		MaxAttempts: maxAttempts,
+		CloseCode:   closeCode,
 	})
 	if err != nil {
 		return `{"status":"line_reconnecting","line_type":"vpn"}`
@@ -3552,6 +3685,33 @@ func validAnyConnectDiagnostics(raw string) stdjson.RawMessage {
 	return append(stdjson.RawMessage(nil), raw...)
 }
 
+func anyConnectCloseCode(snapshot stdjson.RawMessage) string {
+	var state struct {
+		Close *struct {
+			Code string `json:"code"`
+		} `json:"close"`
+	}
+	if len(snapshot) == 0 ||
+		stdjson.Unmarshal(snapshot, &state) != nil ||
+		state.Close == nil {
+		return ""
+	}
+	switch state.Close.Code {
+	case "tls-dpd-timeout",
+		"tls-read-timeout",
+		"tls-read-eof",
+		"tls-read-reset",
+		"tls-write-reset",
+		"tls-read-unreachable",
+		"tls-write-unreachable",
+		"peer-disconnect",
+		"peer-terminate":
+		return state.Close.Code
+	default:
+		return ""
+	}
+}
+
 func anyConnectFailureMessage(snapshot stdjson.RawMessage) string {
 	var state struct {
 		Close *struct {
@@ -3600,7 +3760,7 @@ func (l *Libbox) detachRunningLocked() (
 	stateLocks := l.stateLocks
 	detachedLineRuntimes := l.lineRuntimes.detachAll()
 	l.box = nil
-	l.bridge = nil
+	l.setBridgeLocked(nil)
 	l.anyConnectLine = nil
 	l.anyConnectConfig = engine.VPNConfig{}
 	l.anyConnectRuntimeIdentity = ""

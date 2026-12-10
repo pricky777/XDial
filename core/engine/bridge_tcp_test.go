@@ -135,6 +135,11 @@ func newLossServerStack(t *testing.T, addr tcpip.Address, senderCC string) (*sta
 	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &cc); err != nil {
 		t.Fatalf("sender congestion control: %s", err)
 	}
+	// Linux servers detect loss with RACK, which needs the receiver's SACK.
+	rack := tcpip.TCPRACKLossDetection
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rack); err != nil {
+		t.Fatalf("sender RACK: %s", err)
+	}
 	ep := channel.New(1024, 1400, "")
 	if err := s.CreateNIC(1, ep); err != nil {
 		t.Fatalf("create nic: %s", err)
@@ -206,9 +211,10 @@ func measureLossyDownload(t *testing.T, bridgeSACK bool, senderCC string, rtt ti
 }
 
 // TestVPNBridgeLossyDownloadBenchmark compares download goodput into the bridge
-// with and without SACK over an emulated lossy tunnel. The sender is gVisor, not
-// a production server stack, so treat the numbers as relative only. Opt in with
-// XDIAL_BRIDGE_LOSS_BENCH=1; it takes about six minutes.
+// with and without SACK over an emulated lossy tunnel. The sender is gVisor with
+// RACK and cubic, approximating but not equal to a production server stack, so
+// treat the numbers as relative only. Opt in with XDIAL_BRIDGE_LOSS_BENCH=1; it
+// takes about six minutes.
 func TestVPNBridgeLossyDownloadBenchmark(t *testing.T) {
 	if os.Getenv("XDIAL_BRIDGE_LOSS_BENCH") == "" {
 		t.Skip("set XDIAL_BRIDGE_LOSS_BENCH=1 to run the lossy tunnel benchmark")
@@ -222,10 +228,9 @@ func TestVPNBridgeLossyDownloadBenchmark(t *testing.T) {
 		loss  float64
 		burst int
 	}{
-		{"cubic", 0, 1},
 		{"cubic", 0.002, 4},
 		{"cubic", 0.005, 4},
-		{"cubic", 0.01, 1},
+		{"cubic", 0.005, 1},
 	}
 	for _, c := range cases {
 		for _, sack := range []bool{false, true} {

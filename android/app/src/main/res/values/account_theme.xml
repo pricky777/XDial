@@ -1,0 +1,8 @@
+<resources>
+ <style name="XDialAccountTheme" parent="XDialTheme">
+  <item name="android:windowBackground">?android:attr/colorBackground</item>
+  <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+  <item name="android:statusBarColor">?android:attr/colorBackground</item>
+  <item name="android:navigationBarColor">?android:attr/colorBackground</item>
+ </style>
+</resources>

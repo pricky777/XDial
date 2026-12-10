@@ -523,6 +523,16 @@ grep -Fq 'func TestXDialSetupTunnelRejectsExpiredCookieWithTypedError(' \
 	"${patched_sslcon_dir}/vpn/xdial_reconnect_test.go"
 grep -Fq 'func TestXDialSetupTunnelHotReconnectReusesSessionToken(' \
 	"${patched_sslcon_dir}/rpc/xdial_reconnect_test.go"
+grep -Fq 'func (cSess *ConnSession) XDialWatchMTU(' \
+	"${patched_sslcon_dir}/session/xdial_mtu.go"
+grep -Fq 'func TestXDialDiagnosticsJSONIncludesMTUSnapshot(' \
+	"${patched_sslcon_dir}/session/xdial_mtu_test.go"
+grep -Fq 'func dtlsProbeTimeoutsForHandshake(' \
+	"${patched_sslcon_dir}/vpn/xdial_mtu.go"
+grep -Fq 'func probeDTLSPathMTU(' \
+	"${patched_sslcon_dir}/vpn/xdial_mtu.go"
+grep -Fq 'func TestProbeDTLSPathMTUConvergesOnRestrictedPath(' \
+	"${patched_sslcon_dir}/vpn/xdial_mtu_test.go"
 
 GOWORK=off GOFLAGS= go mod edit \
 	-modfile="${staging_dir}/xdial.mod" \

@@ -55,6 +55,10 @@ type anyConnectSessionDiagnostics interface {
 	XDialDiagnosticsJSON() string
 }
 
+type anyConnectEffectiveMTUReader interface {
+	XDialEffectiveMTU() int
+}
+
 type anyConnectSessionRejection interface {
 	IsSessionRejected() bool
 }
@@ -253,11 +257,18 @@ func (c *VPNClient) finalizeConnectedSessionLocked(identity vpnSessionIdentity) 
 		c.clearSessionTokenLocked()
 	}
 
+	effectiveMTU := cSess.MTU
+	if reader, ok := any(cSess).(anyConnectEffectiveMTUReader); ok {
+		if current := reader.XDialEffectiveMTU(); current > 0 {
+			effectiveMTU = current
+		}
+	}
+
 	c.info = &VPNInfo{
 		VPNAddress: cSess.VPNAddress,
 		VPNMask:    cSess.VPNMask,
 		DNS:        cSess.DNS,
-		MTU:        cSess.MTU,
+		MTU:        effectiveMTU,
 		ServerAddr: cSess.ServerAddress,
 	}
 

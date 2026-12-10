@@ -1,0 +1,8 @@
+<resources>
+ <color name="home_card_surface">#FFFFFF</color>
+ <color name="home_card_hairline">#D3DADD</color>
+ <color name="home_card_ink">#1C2327</color>
+ <color name="home_card_secondary">#5B676D</color>
+ <color name="home_card_tertiary">#8D989D</color>
+ <color name="home_card_accent">#3F5C69</color>
+</resources>

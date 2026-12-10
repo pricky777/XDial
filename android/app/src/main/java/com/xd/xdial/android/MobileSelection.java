@@ -12,11 +12,22 @@ final class MobileSelection {
  private static MobileSelection instance;
  private final Context context;
  private final ScenarioController controller;
+ private final String fullProfile,scenariosJSON,regionsJSON;
+ private long modeRevision;
+ private boolean wifiRules;
+ boolean hasWifiRules(){return wifiRules;}
  private MobileSelection(Context context) throws Exception {
   this.context=context.getApplicationContext();
-  String profile=new ProfileStore(context).load();
+  fullProfile=new ProfileStore(context).load();
+  String profile=fullProfile;
+  org.json.JSONArray scenarios=new JSONObject(profile).getJSONArray("scenarios");
+  for(int index=0;index<scenarios.length();index++){
+   org.json.JSONArray names=scenarios.getJSONObject(index).optJSONArray("match_ssids");
+   for(int pos=0;names!=null&&pos<names.length();pos++)if(!names.optString(pos).trim().isEmpty())wifiRules=true;
+  }
   JSONObject regions=new JSONObject(profile).optJSONObject("region_scenarios");
-  controller=Libbox.newScenarioController(profile,regions==null?"{}":regions.toString(),
+  scenariosJSON=scenarios.toString();regionsJSON=regions==null?"{}":regions.toString();
+  controller=Libbox.newScenarioController(profile,regionsJSON,
     new JSONObject(profile).optBoolean("mobile_automatic",context.getSharedPreferences("selection",0).getBoolean("automatic",true)));
  }
  static synchronized MobileSelection get(Context context) throws Exception {
@@ -25,6 +36,7 @@ final class MobileSelection {
  static synchronized void invalidate() {instance=null;}
  // Admission takes ProfileStore.class; keep controller replacement serialized
  // with get(), so a newly admitted connection cannot borrow the old editor view.
+ static synchronized void saveScenarioDraft(Context context,String expected,String draft)throws Exception{new ProfileStore(context).saveScenarioDraft(expected,draft);instance=null;}
  static synchronized void saveIdleScenario(Context context,String draft)throws Exception {
   new ProfileStore(context).saveIdleScenario(draft);instance=null;
  }
@@ -32,7 +44,9 @@ final class MobileSelection {
  synchronized void connected(boolean value) throws Exception {controller.setConnected(value);}
  synchronized void automatic(boolean enabled) throws Exception {
   boolean previous=snapshot().getBoolean("automatic");
-  controller.setAutomatic(enabled);
+  JSONObject pending=snapshot().optJSONObject("pending");
+  if(!enabled&&pending!=null&&pending.optBoolean("automatic"))controller.abort(pending.getLong("token"));
+  controller.setAutomatic(enabled);modeRevision++;
   try {
    JSONObject saved=new JSONObject(new ProfileStore(context).load());saved.put("mobile_automatic",enabled);
    new ProfileStore(context).saveSelection(saved.toString());
@@ -57,13 +71,14 @@ final class MobileSelection {
   } catch(Exception failure){controller.abort(pending.getLong("token"));throw failure;}
   return pending.getLong("token");
  }
- synchronized String candidate(long token) throws Exception {
-  JSONObject result=new JSONObject(controller.profileForProposal(token));
-  result.put("mobile_automatic",snapshot().getBoolean("automatic"));return result.toString();
+ synchronized String candidate(long token) throws Exception {return storageCandidate(token);}
+ private String storageCandidate(long token) throws Exception {
+  JSONObject proposal=new JSONObject(controller.profileForProposal(token));String id=proposal.getString("active_scenario_id");
+  return new JSONObject(fullProfile).put("active_scenario_id",id).put("mobile_automatic",snapshot().getBoolean("automatic")).toString();
  }
  synchronized void commitConnected(long token,libbox.Libbox_ runtime) throws Exception {
   ProfileStore store=new ProfileStore(context);String before=store.load();
-  String target=candidate(token); // Verify the still-current proposal before storage.
+  String target=storageCandidate(token); // Verify the still-current proposal before storage.
   store.saveSelection(target); // Atomic encrypted write must succeed before adoption.
   try {runtime.commitPreparedSwitch();}
   catch(Exception failure){
@@ -73,24 +88,40 @@ final class MobileSelection {
   controller.commit(token,SystemClock.elapsedRealtime());
  }
  synchronized void commitReconnect(long token) throws Exception {
-  new ProfileStore(context).saveSelection(candidate(token));controller.commit(token,SystemClock.elapsedRealtime());
+  new ProfileStore(context).saveSelection(storageCandidate(token));controller.commit(token,SystemClock.elapsedRealtime());
  }
  synchronized void abortConnected(long token) throws Exception {controller.abort(token);}
  static final class SelectionRollbackException extends Exception {
   SelectionRollbackException(Exception cause){super(cause);}
  }
+ synchronized long modeRevision(){return modeRevision;}
+ /** The observed Wi-Fi name; "" when unknown. Wi-Fi and country priority are
+  * decided by the Go controller. */
+ synchronized String surveyKey(String ssid){return ssid==null?"":ssid.trim();}
+ synchronized long proposeSurvey(long ticket,String key,String country)throws Exception {
+  JSONObject result=new JSONObject(controller.completeSurvey(ticket,key,country,SystemClock.elapsedRealtime()));
+  JSONObject pending=result.optJSONObject("pending");return pending==null||!pending.optBoolean("automatic")?0:pending.getLong("token");
+ }
+ /** Why automatic mode keeps the selected scenario: "wifi", "region:XX" or
+  * "unknown"; "" when automatic is off. Uses the core's stateless picker. */
+ synchronized String observation(String key,String country){
+  try{
+   JSONObject state=snapshot();if(!state.getBoolean("automatic"))return "";
+   JSONObject pick=new JSONObject("{\"pick\":"+Libbox.pickScenario(scenariosJSON,regionsJSON,key,country)+"}").optJSONObject("pick");
+   if(pick==null||!pick.optString("scenario_id").equals(state.optString("selected")))return "unknown";
+   return "country".equals(pick.optString("reason"))?"region:"+country.toUpperCase(java.util.Locale.ROOT):pick.optString("reason");
+  }catch(Exception unavailable){return "unknown";}
+ }
  synchronized long beginSurvey() {return controller.beginSurvey();}
- synchronized boolean needsCountry(String ssid) {return controller.needsCountrySurvey(ssid);}
- synchronized void observeBeforeConnect(long ticket,String ssid,String country) throws Exception {
-  persistProposal(new JSONObject(controller.completeSurvey(ticket,ssid,country,SystemClock.elapsedRealtime())));
+ synchronized boolean needsCountry(String key) {return controller.needsCountrySurvey(key);}
+ synchronized void observeBeforeConnect(long ticket,String key,String country) throws Exception {
+  persistProposal(new JSONObject(controller.completeSurvey(ticket,key,country,SystemClock.elapsedRealtime())));
  }
  private void persistProposal(JSONObject result) throws Exception {
   JSONObject pending=result.optJSONObject("pending");if(pending==null)return;
   long token=pending.getLong("token");
   try {
-   JSONObject saved=new JSONObject(controller.profileForProposal(token));
-   saved.put("mobile_automatic",result.getBoolean("automatic"));
-   new ProfileStore(context).saveSelection(saved.toString());
+   new ProfileStore(context).saveSelection(storageCandidate(token));
    controller.commit(token,SystemClock.elapsedRealtime());
 
   } catch(Exception e) {controller.abort(token);throw e;}

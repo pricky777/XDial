@@ -133,6 +133,10 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
+	if err := configureBridgeTCP(s); err != nil {
+		s.Close()
+		return nil, err
+	}
 
 	ep := newDynamicMTUEndpoint(512, normalizeBridgeMTU(mtu))
 	if tcpErr := s.CreateNIC(nicID, ep); tcpErr != nil {
@@ -160,6 +164,43 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 		releaseIn:    sslconvpn.ReleasePayloadBuffer,
 		inboundAudit: newInboundTCPAudit(),
 	}, nil
+}
+
+// configureBridgeTCP sets the TCP behaviour of the netstack that terminates
+// every connection carried over the AnyConnect tunnel. Remote servers talk to
+// this stack, not to the host kernel, so its defaults decide how they recover
+// from loss on the tunnel path.
+//
+//   - SACK: gVisor leaves it disabled. Without it a sender can repair only one
+//     hole per round trip (NewReno), so a lossy burst on a long path stalls a
+//     download for seconds. Kernel stacks, and therefore a full-tunnel client
+//     whose TCP runs in the kernel, always negotiate SACK.
+//   - RACK off: gVisor's RACK mishandles ACK timing and causes spurious
+//     retransmissions that shrink the congestion window
+//     (tailscale/tailscale#9707); classic SACK recovery is used instead.
+//   - reno pinned: avoids a cwnd overflow more likely under cubic
+//     (google/gvisor#11632) and keeps behaviour stable across upgrades.
+//
+// Buffer sizes stay at gVisor's defaults (1 MiB, auto-tuned up to 4 MiB), which
+// fit the Network Extension memory budget on iOS / tvOS.
+func configureBridgeTCP(s *stack.Stack) error {
+	sack := tcpip.TCPSACKEnabled(true)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
+		return fmt.Errorf("enable TCP SACK: %s", err)
+	}
+	recovery := tcpip.TCPRecovery(0)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &recovery); err != nil {
+		return fmt.Errorf("disable TCP RACK: %s", err)
+	}
+	cc := tcpip.CongestionControlOption("reno")
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &cc); err != nil {
+		return fmt.Errorf("set TCP congestion control: %s", err)
+	}
+	moderate := tcpip.TCPModerateReceiveBufferOption(true)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate); err != nil {
+		return fmt.Errorf("enable TCP receive buffer moderation: %s", err)
+	}
+	return nil
 }
 
 // Start bridges sslcon packet channels ↔ gVisor netstack and subscribes to

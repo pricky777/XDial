@@ -2,6 +2,7 @@ package libbox
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -84,7 +85,7 @@ func (o *vpnOutbound) DialContext(ctx context.Context, network string, destinati
 	}
 
 	conn, err := o.line.DialTCP(ctx, net.JoinHostPort(addr.String(), strconv.Itoa(int(destination.Port))))
-	if err != nil && o.diag != nil {
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) && o.diag != nil {
 		o.diag.vpnTCPDialErrors.Add(1)
 	}
 	return conn, err
@@ -152,10 +153,28 @@ func (c *vpnPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 
 // resolve 只经隧道内 DNS 把 FQDN 解析成 IPv4；失败时 fail closed。
 func (o *vpnOutbound) resolve(ctx context.Context, fqdn string) (netip.Addr, error) {
-	_, tunnelDNS := o.line.snapshot()
+	bridge, tunnelDNS := o.line.snapshot()
+	if bridge == nil {
+		return netip.Addr{}, errAnyConnectLineUnavailable
+	}
 	for _, server := range tunnelDNS {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return netip.Addr{}, ctx.Err()
+		}
 		if addr, ok := o.resolveViaTunnel(ctx, server, fqdn); ok {
 			return addr, nil
+		}
+		if !o.line.available() {
+			return netip.Addr{}, errAnyConnectLineUnavailable
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return netip.Addr{}, ctx.Err()
+		}
+		if ctx.Err() != nil {
+			if o.diag != nil {
+				o.diag.vpnDNSResolveErrors.Add(1)
+			}
+			return netip.Addr{}, E.Cause(ctx.Err(), "AnyConnect outbound: tunnel DNS failed to resolve ", fqdn)
 		}
 	}
 
@@ -190,6 +209,10 @@ func (o *vpnOutbound) resolveViaTunnel(ctx context.Context, server netip.Addr, f
 		deadline = dl
 	}
 	_ = conn.SetDeadline(deadline)
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	defer stopCancel()
 
 	if _, err := conn.Write(query); err != nil {
 		return netip.Addr{}, false

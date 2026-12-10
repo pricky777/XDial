@@ -54,7 +54,8 @@ final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
         self.continuation = continuation
     }
 
-    func install(_ continuation: CheckedContinuation<Value, Never>) {
+    @discardableResult
+    func install(_ continuation: CheckedContinuation<Value, Never>) -> Bool {
         lock.lock()
         if resolved {
             let value = resolvedValue
@@ -62,10 +63,11 @@ final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
             if let value {
                 continuation.resume(returning: value)
             }
-            return
+            return false
         }
         self.continuation = continuation
         lock.unlock()
+        return true
     }
 
     func finish(_ value: Value) {
@@ -1238,7 +1240,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
               !dataPathAwaitingTailscaleLogin,
               let connection = manager?.connection,
               connection.status == .connected else { return }
-        dataPathProbeTask?.cancel()
+        cancelActiveDataPathProbe()
         appLog("DataPathProbe: paused, app entered background at \(dataPathProbeStage ?? "start")")
         recordTimeline("check.cancelled", result: .cancelled,
                        ms: ConnectionTimeline.elapsedMilliseconds(since: checkStartedAt),
@@ -1860,21 +1862,21 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 verifyDataPath(for: connection)
             }
         case .connecting:
-            dataPathProbeTask?.cancel()
+            cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
             dataPathVerified = false
             resetDegradedRecheck()
             engine?.applySystemStatus("connecting")
         case .disconnecting:
-            dataPathProbeTask?.cancel()
+            cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
             dataPathVerified = false
             resetDegradedRecheck()
             engine?.applySystemStatus("disconnecting")
         case .reasserting:
-            dataPathProbeTask?.cancel()
+            cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
             dataPathVerified = false
@@ -1887,7 +1889,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 observeProviderFailure(for: connection)
             }
             #endif
-            dataPathProbeTask?.cancel()
+            cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
             dataPathVerified = false
@@ -1907,7 +1909,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 timelineSessionID = nil
             }
         @unknown default:
-            dataPathProbeTask?.cancel()
+            cancelActiveDataPathProbe()
             dataPathProbeTask = nil
             dataPathProbeID = nil
             dataPathVerified = false
@@ -1936,7 +1938,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     /// isRecheck 用于自检没通过、连接已保留后的补测：首页保持「已连接」并显示检测中，
     /// 通过就收起提示，没通过就更新原因、继续按退避补测。
     private func verifyDataPath(for connection: NEVPNConnection, isRecheck: Bool = false) {
-        dataPathProbeTask?.cancel()
+        cancelActiveDataPathProbe()
         // 控制面已经 connected，从这里开始给数据面验收一个独立时限。
         // 不能继续消耗 AnyConnect 握手前就开始的 45 秒，否则慢网会在
         // 线路已通、正验收分流时被误判为启动超时。
@@ -1997,7 +1999,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     connection: connection
                 ) {
                 case .ready:
-                    outcome = await self.probeConfiguredDataPath(plan: acceptancePlan)
+                    outcome = await self.probeConfiguredDataPath(plan: acceptancePlan, probeID: probeID)
                 case .failed(let message):
                     outcome = ProbeOutcome(
                         isUsable: false,
@@ -2101,7 +2103,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             try? await Task.sleep(nanoseconds: Self.dataPathWatchdogSeconds * 1_000_000_000)
             guard !Task.isCancelled, let self, let connection,
                   self.dataPathProbeID == probeID else { return }
-            self.dataPathProbeTask?.cancel()
+            self.cancelActiveDataPathProbe()
             self.dataPathProbeTask = nil
             // 只写「超时」看不出原因：带上到点时停在哪一步。
             self.recordProbeCheckpoint("本轮验收计时到期（限时 \(Self.dataPathWatchdogSeconds)s）")
@@ -2358,9 +2360,12 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         var ms: Int = 0
     }
 
-    private func probeLines(_ targets: [TunnelAcceptanceTarget]) async -> [String: OutboundAddressProbeResult] {
-        let probeID = dataPathProbeID
+    private func probeLines(
+        _ targets: [TunnelAcceptanceTarget],
+        probeID: UUID
+    ) async -> [String: OutboundAddressProbeResult] {
         recordProbeCheckpoint("开始线路试拨")
+        let probeToken = probeID.uuidString
         var results: [String: OutboundAddressProbeResult] = [:]
         await withTaskGroup(of: (TunnelAcceptanceTarget, OutboundAddressProbeResult).self) { group in
             for target in targets {
@@ -2369,13 +2374,16 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                         return (target, OutboundAddressProbeResult(address: nil, failure: "线路探针不可用"))
                     }
                     let startedAt = ProcessInfo.processInfo.systemUptime
-                    var probe = await self.requestOutboundAddress(outboundTag: target.tag)
+                    var probe = await self.requestOutboundAddress(
+                        outboundTag: target.tag,
+                        probeID: probeToken
+                    )
                     probe.ms = ConnectionTimeline.elapsedMilliseconds(since: startedAt)
                     return (target, probe)
                 }
             }
             for await (target, probe) in group {
-                guard !Task.isCancelled, probeID != nil, probeID == dataPathProbeID else { continue }
+                guard !Task.isCancelled, probeID == dataPathProbeID else { continue }
                 results[target.tag] = probe
                 engine?.lineProbeReadings = targets.compactMap { target in
                     guard let reading = results[target.tag] else { return nil }
@@ -2393,12 +2401,12 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         return results
     }
 
-    private func probeConfiguredDataPath(plan: TunnelAcceptancePlan) async -> ProbeOutcome {
+    private func probeConfiguredDataPath(plan: TunnelAcceptancePlan, probeID: UUID) async -> ProbeOutcome {
         var addresses: [String: String] = [:]
         var unavailable: [TunnelAcceptanceTarget] = []
         var probeFailures: [String] = []
         // 指定出口试拨绕过路由匹配，可与计数快照之间的系统请求并行。
-        async let lineResults = probeLines(plan.targets)
+        async let lineResults = probeLines(plan.targets, probeID: probeID)
         dataPathProbeStage = "读取测试前分流命中计数"
         let baselineStartedAt = ProcessInfo.processInfo.systemUptime
         let baseline = await requestRoutingProbeSnapshot()
@@ -2530,56 +2538,88 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         )
     }
 
+    /// 取消主 App 正在进行的自检任务，并通知扩展中止同一轮次的在途线路试拨。
+    private func cancelActiveDataPathProbe() {
+        let previousProbeID = dataPathProbeID
+        dataPathProbeTask?.cancel()
+        guard let previousProbeID else { return }
+        cancelExtensionOutboundProbes(probeID: previousProbeID.uuidString)
+    }
+
+    private func cancelExtensionOutboundProbes(probeID: String) {
+        guard let session = providerSession,
+              let request = try? JSONSerialization.data(withJSONObject: [
+                "cmd": "cancel-outbound-probes",
+                "probe_id": probeID,
+              ]) else {
+            return
+        }
+        try? session.sendProviderMessage(request) { _ in }
+    }
+
     /// 直接让 libbox 通过指定 outbound 访问出口地址，这一层绕过 route matcher，
     /// 只回答“这条线路本身通不通”。后续主 App 的 URLSession 探针才回答
     /// “配置里的分流规则有没有把系统流量送到它”。
-    private func requestOutboundAddress(outboundTag: String) async -> OutboundAddressProbeResult {
+    private func requestOutboundAddress(
+        outboundTag: String,
+        probeID: String
+    ) async -> OutboundAddressProbeResult {
         guard let session = providerSession,
               let request = try? JSONSerialization.data(withJSONObject: [
                 "cmd": "probe-outbound-address",
                 "outbound_tag": outboundTag,
+                "probe_id": probeID,
                 "timeout_ms": "10000",
               ]) else {
             return OutboundAddressProbeResult(address: nil, failure: "线路探针不可用")
         }
 
-        return await withCheckedContinuation { continuation in
-            let oneShot = OneShotContinuation<OutboundAddressProbeResult>(continuation)
-            // provider 并行执行线路探针，单条最多 10s；多留几秒给进程间消息往返。
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) {
-                oneShot.finish(OutboundAddressProbeResult(address: nil, failure: "线路探针超时"))
-            }
-            do {
-                try session.sendProviderMessage(request) { responseData in
-                    guard let responseData,
-                          let response = try? JSONDecoder().decode(
-                            DaemonResponse.self,
-                            from: responseData
-                          ) else {
-                        oneShot.finish(OutboundAddressProbeResult(
-                            address: nil,
-                            failure: "线路探针响应无效"
-                        ))
-                        return
-                    }
-                    guard response.ok == true,
-                          let address = response.data,
-                          !address.isEmpty,
-                          IPv4Address(address) != nil || IPv6Address(address) != nil else {
-                        oneShot.finish(OutboundAddressProbeResult(
-                            address: nil,
-                            failure: response.message ?? "线路探针失败"
-                        ))
-                        return
-                    }
-                    oneShot.finish(OutboundAddressProbeResult(address: address, failure: nil))
+        guard !Task.isCancelled else {
+            return OutboundAddressProbeResult(address: nil, failure: "线路探针已取消")
+        }
+
+        let oneShot = OneShotContinuation<OutboundAddressProbeResult>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard oneShot.install(continuation) else { return }
+                // provider 并行执行线路探针，单条最多 10s；多留几秒给进程间消息往返。
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) {
+                    oneShot.finish(OutboundAddressProbeResult(address: nil, failure: "线路探针超时"))
                 }
-            } catch {
-                oneShot.finish(OutboundAddressProbeResult(
-                    address: nil,
-                    failure: error.localizedDescription
-                ))
+                do {
+                    try session.sendProviderMessage(request) { responseData in
+                        guard let responseData,
+                              let response = try? JSONDecoder().decode(
+                                DaemonResponse.self,
+                                from: responseData
+                              ) else {
+                            oneShot.finish(OutboundAddressProbeResult(
+                                address: nil,
+                                failure: "线路探针响应无效"
+                            ))
+                            return
+                        }
+                        guard response.ok == true,
+                              let address = response.data,
+                              !address.isEmpty,
+                              IPv4Address(address) != nil || IPv6Address(address) != nil else {
+                            oneShot.finish(OutboundAddressProbeResult(
+                                address: nil,
+                                failure: response.message ?? "线路探针失败"
+                            ))
+                            return
+                        }
+                        oneShot.finish(OutboundAddressProbeResult(address: address, failure: nil))
+                    }
+                } catch {
+                    oneShot.finish(OutboundAddressProbeResult(
+                        address: nil,
+                        failure: error.localizedDescription
+                    ))
+                }
             }
+        } onCancel: {
+            oneShot.finish(OutboundAddressProbeResult(address: nil, failure: "线路探针已取消"))
         }
     }
 
@@ -3107,7 +3147,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                         }
                         let attemptID = self.timelineSessionID ?? UUID().uuidString
                         self.recordTimeline("tunnel_start_sent")
-                        self.dataPathProbeTask?.cancel()
+                        self.cancelActiveDataPathProbe()
                         self.dataPathProbeTask = nil
                         self.dataPathProbeID = nil
                         self.startWatchdogTask?.cancel()
@@ -3122,7 +3162,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                             guard !Task.isCancelled, let self,
                                   self.activeStartAttemptID == attemptID else { return }
                             self.activeStartAttemptID = nil
-                            self.dataPathProbeTask?.cancel()
+                            self.cancelActiveDataPathProbe()
                             self.dataPathProbeTask = nil
                             self.dataPathProbeID = nil
                             let diagnostics = TunnelDiagnosticFormatter.persistedSummary(
@@ -3421,7 +3461,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         activeStartAttemptID = nil
         startWatchdogTask?.cancel()
         startWatchdogTask = nil
-        dataPathProbeTask?.cancel()
+        cancelActiveDataPathProbe()
         dataPathProbeTask = nil
         dataPathProbeID = nil
         engine?.applySystemStatus("disconnecting")

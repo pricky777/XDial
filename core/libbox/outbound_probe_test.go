@@ -497,3 +497,125 @@ func TestProbeOutboundIPAndPreparedSwitchRaceWithFullBudget(t *testing.T) {
 		t.Fatal("ProbePreparedSwitchOutboundIP did not cancel losing fallback")
 	}
 }
+
+func TestProbeOutboundIPCancellableCancelsGroupWithoutTouchingOtherProbes(t *testing.T) {
+	instance := New(nil)
+	instance.platform.setDefaultInterface("test0", 1)
+	if err := instance.StartStandalone(outboundProbeTestConfig); err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Stop()
+
+	groupEntered := make(chan struct{}, 2)
+	otherRelease := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	instance.probeOutboundAddressFunc = func(
+		ctx context.Context,
+		_ adapter.Outbound,
+		endpoint outboundAddressProbeEndpoint,
+		_ int,
+	) (string, error) {
+		if endpoint.destination.Fqdn == "checkip.amazonaws.com" {
+			mu.Lock()
+			calls++
+			callNo := calls
+			mu.Unlock()
+			if callNo <= 2 {
+				groupEntered <- struct{}{}
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			select {
+			case <-otherRelease:
+				return "203.0.113.42", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+
+	probeA := make(chan error, 1)
+	probeB := make(chan error, 1)
+	go func() {
+		_, err := instance.ProbeOutboundIPCancellable("direct", "probe-group-1", 10_000)
+		probeA <- err
+	}()
+	go func() {
+		_, err := instance.ProbeOutboundIPCancellable("direct", "probe-group-1", 10_000)
+		probeB <- err
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case <-groupEntered:
+		case <-time.After(time.Second):
+			t.Fatal("probe group did not enter")
+		}
+	}
+
+	otherDone := make(chan struct {
+		addr string
+		err  error
+	}, 1)
+	go func() {
+		addr, err := instance.ProbeOutboundIPCancellable("direct", "probe-group-2", 10_000)
+		otherDone <- struct {
+			addr string
+			err  error
+		}{addr: addr, err: err}
+	}()
+
+	instance.CancelOutboundProbes("probe-group-1")
+
+	for idx, ch := range []chan error{probeA, probeB} {
+		select {
+		case err := <-ch:
+			if err == nil || !strings.Contains(err.Error(), "cancelled") {
+				t.Fatalf("cancelled probe %d = %v, want cancelled error", idx, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("cancelled probe %d did not return promptly", idx)
+		}
+	}
+
+	close(otherRelease)
+	select {
+	case res := <-otherDone:
+		if res.err != nil || res.addr != "203.0.113.42" {
+			t.Fatalf("unrelated probe = (%q, %v), want (203.0.113.42, nil)", res.addr, res.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated probe did not finish")
+	}
+}
+
+func TestProbeOutboundIPCancellableRejectsPreCancelledProbeID(t *testing.T) {
+	instance := New(nil)
+	instance.platform.setDefaultInterface("test0", 1)
+	if err := instance.StartStandalone(outboundProbeTestConfig); err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Stop()
+
+	invoked := false
+	instance.probeOutboundAddressFunc = func(
+		_ context.Context,
+		_ adapter.Outbound,
+		_ outboundAddressProbeEndpoint,
+		_ int,
+	) (string, error) {
+		invoked = true
+		return "203.0.113.99", nil
+	}
+
+	instance.CancelOutboundProbes("already-cancelled")
+	_, err := instance.ProbeOutboundIPCancellable("direct", "already-cancelled", 5_000)
+	if err == nil || !strings.Contains(err.Error(), "cancelled") {
+		t.Fatalf("pre-cancelled probe = %v, want cancelled error", err)
+	}
+	if invoked {
+		t.Fatal("pre-cancelled probe must not dial outbound")
+	}
+}

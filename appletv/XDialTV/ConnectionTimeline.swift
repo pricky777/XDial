@@ -159,8 +159,14 @@ enum ConnectionTimeline {
         guard let lower = text?.lowercased(), !lower.isEmpty else { return "none" }
         let table: [(String, String)] = [
             ("deadline exceeded", "deadline"), ("i/o timeout", "io-timeout"), ("timeout", "timeout"),
-            ("超时", "timeout"), ("connection refused", "refused"), ("connection reset", "reset"),
+            ("timed out", "timeout"), ("超时", "timeout"),
+            ("line is reconnecting", "line-reconnecting"),
+            ("tunnel dns failed", "tunnel-dns-failed"),
+            ("connection refused", "refused"), ("connection reset", "reset"), ("was reset", "reset"),
             ("no route", "no-route"), ("network is unreachable", "unreachable"),
+            ("lost network path", "no-path"), ("dpd", "dpd"),
+            ("requested disconnect", "peer-disconnect"), ("terminated the session", "peer-terminate"),
+            ("ended unexpectedly", "unexpected-close"),
             ("dns-failed", "dns-failed"), ("dns-unavailable", "dns-unavailable"),
             ("dns-wrong-family", "dns-wrong-family"), ("no such host", "no-such-host"),
             ("certificate", "certificate"), ("tls", "tls"), ("handshake", "handshake"),
@@ -168,7 +174,7 @@ enum ConnectionTimeline {
             ("service-backoff", "backoff"), ("connection is not running", "engine-stopped"),
             ("连接引擎未运行", "engine-stopped"), ("outbound is unavailable", "outbound-missing"),
             ("connection changed", "connection-changed"), ("响应无效", "bad-reply"),
-            ("不可用", "unavailable"), ("cancel", "cancelled"),
+            ("不可用", "unavailable"), ("cancel", "cancelled"), ("取消", "cancelled"),
         ]
         var found: [String] = []
         for (needle, keyword) in table where lower.contains(needle) && !found.contains(keyword) {
@@ -213,14 +219,148 @@ enum ConnectionTimeline {
     /// probe. The core reports stable codes inside that text where it can.
     static func classify(probeFailure text: String?) -> Result {
         guard let text = text?.lowercased(), !text.isEmpty else { return .failed }
-        if text.contains("timeout") || text.contains("deadline") || text.contains("超时") { return .timeout }
+        if text.contains("timeout") || text.contains("timed out") || text.contains("deadline") || text.contains("超时") { return .timeout }
+        if text.contains("cancel") || text.contains("取消") { return .cancelled }
+        if text.contains("line is reconnecting") { return .connect }
         if text.contains("dns") || text.contains("resolv") || text.contains("lookup") { return .dns }
         if text.contains("tls") || text.contains("certificate") || text.contains("handshake") { return .tls }
         if text.contains("http") || text.contains("status") { return .http }
         if text.contains("refused") || text.contains("unreachable") || text.contains("reset")
             || text.contains("dial") || text.contains("connect") { return .connect }
-        if text.contains("cancel") || text.contains("取消") { return .cancelled }
         return .failed
+    }
+}
+
+/// Structured lifecycle events delivered by `Libbox` via `onStatusChanged`.
+/// Keeping parsing in shared code lets iOS/tvOS extensions record local line
+/// recovery transitions without exposing arbitrary strings or the literal "vpn" token.
+enum TunnelEngineStatusEvent: Equatable, Sendable {
+    case disconnected
+    case lineReconnecting(line: String, attempt: Int?, maxAttempts: Int?, closeCode: String?)
+    case lineConnected(line: String, attempt: Int?, maxAttempts: Int?)
+    case lineWaiting(line: String, reason: String?, attempt: Int?, maxAttempts: Int?)
+
+    static func parse(_ statusJSON: String?) -> TunnelEngineStatusEvent? {
+        guard let statusJSON,
+              let data = statusJSON.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawStatus = (object["status"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased(),
+              !rawStatus.isEmpty else {
+            return nil
+        }
+        switch rawStatus {
+        case "disconnected":
+            return .disconnected
+        case "line_reconnecting":
+            return .lineReconnecting(
+                line: normalizedLineLabel(object["line_type"] as? String),
+                attempt: positiveInt(object["attempt"]),
+                maxAttempts: positiveInt(object["max_attempts"]),
+                closeCode: safeToken(object["close_code"] as? String)
+            )
+        case "line_connected":
+            return .lineConnected(
+                line: normalizedLineLabel(object["line_type"] as? String),
+                attempt: positiveInt(object["attempt"]),
+                maxAttempts: positiveInt(object["max_attempts"])
+            )
+        case "line_waiting":
+            return .lineWaiting(
+                line: normalizedLineLabel(object["line_type"] as? String),
+                reason: safeToken(object["reason"] as? String, maxLength: 24),
+                attempt: nonNegativeInt(object["attempt"]),
+                maxAttempts: positiveInt(object["max_attempts"])
+            )
+        default:
+            return nil
+        }
+    }
+
+    var timelineStage: String? {
+        switch self {
+        case .disconnected: return nil
+        case .lineReconnecting: return "line_reconnecting"
+        case .lineConnected: return "line_connected"
+        case .lineWaiting: return "line_waiting"
+        }
+    }
+
+    var timelineResult: ConnectionTimeline.Result? {
+        switch self {
+        case .lineConnected: return .ok
+        case .disconnected, .lineReconnecting, .lineWaiting: return nil
+        }
+    }
+
+    var timelineDetail: String? {
+        switch self {
+        case .disconnected:
+            return nil
+        case .lineReconnecting(let line, let attempt, let maxAttempts, let closeCode):
+            var parts = [line]
+            if let budget = Self.attemptSummary(attempt: attempt, maxAttempts: maxAttempts) {
+                parts.append(budget)
+            }
+            if let closeCode {
+                parts.append(closeCode)
+            }
+            return parts.joined(separator: " ")
+        case .lineConnected(let line, let attempt, let maxAttempts):
+            var parts = [line]
+            if let budget = Self.attemptSummary(attempt: attempt, maxAttempts: maxAttempts) {
+                parts.append(budget)
+            }
+            return parts.joined(separator: " ")
+        case .lineWaiting(let line, let reason, let attempt, let maxAttempts):
+            var parts = [line]
+            if let reason {
+                parts.append("reason=\(reason)")
+            }
+            if let budget = Self.attemptSummary(attempt: attempt, maxAttempts: maxAttempts) {
+                parts.append(budget)
+            }
+            return parts.joined(separator: " ")
+        }
+    }
+
+    private static func normalizedLineLabel(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else { return "line" }
+        if trimmed == "vpn" { return "anyconnect" }
+        return safeToken(trimmed) ?? "line"
+    }
+
+    private static func safeToken(_ raw: String?, maxLength: Int = 31) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty, trimmed.count <= maxLength,
+              !trimmed.contains("vpn") else { return nil }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-_")
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return trimmed
+    }
+
+    private static func positiveInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.intValue > 0 else { return nil }
+        return number.intValue
+    }
+
+    private static func nonNegativeInt(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.intValue >= 0 else { return nil }
+        return number.intValue
+    }
+
+    private static func attemptSummary(attempt: Int?, maxAttempts: Int?) -> String? {
+        guard let attempt else { return nil }
+        if let maxAttempts {
+            return "attempt=\(attempt)/\(maxAttempts)"
+        }
+        return "attempt=\(attempt)"
     }
 }
 
@@ -462,13 +602,15 @@ enum ConnectionTimelineReport {
             if let t = session.stopRequestedAt ?? session.events.last(where: { $0.stage == "app.stop_requested" })?.t {
                 lines.append("\(label) · \(time(t)) · " + (isChinese ? "App 请求断开" : "App requested stop"))
             }
-            if let event = session.runtimeDisconnect ?? session.events.last(where: { $0.stage == "tunnel.runtime_disconnected" }) {
+            let runtimeDisconnect = session.runtimeDisconnect
+                ?? session.events.last(where: { $0.stage == "tunnel.runtime_disconnected" })
+            if let event = runtimeDisconnect {
                 lines.append("\(label) · \(time(event.t)) · " + (isChinese ? "引擎断开" : "Engine disconnected")
                              + (event.detail.map { " " + $0 } ?? ""))
             }
             if let event = session.stopReason ?? session.events.last(where: { $0.stage == "tunnel.stop_reason" }) {
                 lines.append("\(label) · \(time(event.t)) · " + (isChinese ? "系统停止原因 " : "System stop reason ") + (event.detail ?? "?"))
-            } else if session.id != file.activeSessionID {
+            } else if runtimeDisconnect == nil, session.id != file.activeSessionID {
                 let last = session.events.map { $0.lastAt ?? $0.t }.max() ?? session.startedAt
                 lines.append("\(label) · " + (isChinese ? "最后记录 " : "Last record ") + time(last)
                              + (isChinese ? " · 停止原因未知" : " · stop reason unknown"))

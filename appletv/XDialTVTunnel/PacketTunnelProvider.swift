@@ -165,6 +165,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private var lastPathSignature: String?
     private var settledSurvey: ScenarioSurveyContext.Settled?
     private var scenarioEvaluationWorkItem: DispatchWorkItem?
+    private let scenarioEvaluationCoalescer = ScenarioEvaluationCoalescer()
     /// 自动判断串行执行；读 Wi-Fi 名称、查出口都在这里等待，不占用引擎队列。
     private let scenarioQueue = DispatchQueue(label: "com.kafeifei.xdial.tunnel.scenario")
     #endif
@@ -938,24 +939,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     private func handleEngineStatus(_ statusJSON: String?, generation: UInt64) {
-        guard let statusJSON,
-              let data = statusJSON.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (object["status"] as? String)?.lowercased() == "disconnected" else {
+        guard let event = TunnelEngineStatusEvent.parse(statusJSON) else {
             return
         }
-        let error = providerError(8, "底层连接意外断开")
-        switch phase(for: generation) {
-        case .starting:
-            failAttempt(generation, error: error, diagnosticStage: "engine_disconnected")
-        case .running:
-            terminateRunningAttempt(generation, error: error)
-        case .idle, nil:
-            break
+        switch event {
+        case .disconnected:
+            let error = providerError(8, "底层连接意外断开")
+            switch phase(for: generation) {
+            case .starting:
+                failAttempt(generation, error: error, diagnosticStage: "engine_disconnected")
+            case .running:
+                terminateRunningAttempt(generation, error: error)
+            case .idle, nil:
+                break
+            }
+        case .lineReconnecting, .lineConnected, .lineWaiting:
+            guard phase(for: generation) == .running,
+                  let stage = event.timelineStage else { return }
+            recordTimeline(stage, result: event.timelineResult, detail: event.timelineDetail)
+            os_log("engine line status: %{public}@ %{public}@",
+                   log: log, type: .info, stage, event.timelineDetail ?? "")
         }
     }
 
     private func terminateRunningAttempt(_ generation: UInt64, error: Error) {
+        // 异常断开前先抓最后一份脱敏运行统计，保留断开前的网桥和 DNS 计数。
+        let finalStats = engine(for: generation).flatMap { captureFinalEngineDiagnostics(from: $0) }
         networkSettingsSubmissionLock.lock()
         lifecycleLock.lock()
         guard activeGeneration == generation, attemptPhase == .running else {
@@ -1000,8 +1009,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             )
         }
         #endif
+        if let finalStats {
+            recordTimeline("engine_stats", detail: finalStats)
+        }
         setLastError(error.localizedDescription)
         recordDiagnostic("runtime_disconnected", detail: "code=\((error as NSError).code) " + ConnectionTimeline.failureKeywords(error.localizedDescription))
+        // iOS may terminate this extension right after cancelTunnelWithError.
+        timeline?.flush()
         monitor?.cancel()
         completion?.finish(error)
         cancelTunnelWithError(error)
@@ -1133,6 +1147,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 return
             }
             let timeoutMS = Int(obj["timeout_ms"] as? String ?? "") ?? 7_000
+            let probeID = (obj["probe_id"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let queuedAt = ProcessInfo.processInfo.systemUptime
             outboundProbeQueue.async { [weak self] in
                 guard let self, let engine = self.currentEngine() else {
@@ -1143,11 +1159,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 let kind = Self.outboundKind(outboundTag)
                 do {
                     var probeError: NSError?
-                    let address = engine.probeOutboundIP(
-                        outboundTag,
-                        timeoutMS: timeoutMS,
-                        error: &probeError
-                    )
+                    let address = probeID.isEmpty
+                        ? engine.probeOutboundIP(
+                            outboundTag,
+                            timeoutMS: timeoutMS,
+                            error: &probeError
+                        )
+                        : engine.probeOutboundIPCancellable(
+                            outboundTag,
+                            probeID: probeID,
+                            timeoutMS: timeoutMS,
+                            error: &probeError
+                        )
                     if let probeError { throw probeError }
                     self.recordTimeline(
                         "line_probe", result: .ok,
@@ -1167,6 +1190,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                     ))
                 }
             }
+
+        case "cancel-outbound-probes":
+            if let probeID = obj["probe_id"] as? String, !probeID.isEmpty {
+                currentEngine()?.cancelOutboundProbes(probeID)
+            }
+            completion.value(encodeResponse(ok: true))
 
         case "probe-exit-country":
             let timeoutMS = Int(obj["timeout_ms"] as? String ?? "") ?? 10_000
@@ -1812,8 +1841,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         )
     }
 
-    private func captureFinalEngineDiagnostics() -> String? {
-        guard let engine = currentEngine() else { return nil }
+    private func captureFinalEngineDiagnostics(from targetEngine: LibboxLibbox? = nil) -> String? {
+        guard let engine = targetEngine ?? currentEngine() else { return nil }
         let engineJSON = engine.diagnostics()
         guard let data = engineJSON.data(using: .utf8),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2137,10 +2166,11 @@ extension PacketTunnelProvider {
         scenarioEvaluationWorkItem?.cancel()
         scenarioEvaluationWorkItem = nil
         scenarioLock.unlock()
-        updateScenarioState { state in
+        let state = updateScenarioState { state in
             state.runningScenarioID = nil
             state.switchingTo = nil
         }
+        scenarioEvaluationCoalescer.drainPending(with: state)
     }
 
     // MARK: 场景目录
@@ -2705,15 +2735,24 @@ extension PacketTunnelProvider {
         if pending { scheduleScenarioEvaluation(after: 0.5) }
     }
 
-    /// App 回到前台或打开「自动」时主动刷新，不复用路径通知的结果。
+    /// App 回到前台或打开「自动」时主动刷新；短时间内的并发请求合并为单次排队评估，
+    /// 避免在串行队列上堆积多次重复出口探测。
     func evaluateScenario(
         deadline: ScenarioSwitchDeadline = ScenarioSwitchDeadline(),
         completion: (@Sendable (TunnelScenarioState) -> Void)?
     ) {
-        let completionBox = UncheckedSendableBox(completion)
-        scenarioQueue.async { [weak self] in
-            guard let self else { return }
-            self.performScenarioEvaluation(pathNotification: false, deadline: deadline) { state in completionBox.value?(state) }
+        scenarioEvaluationCoalescer.enqueue(deadline: deadline, completion: completion) { [weak self] batchDeadline, finish in
+            guard let self else {
+                finish(TunnelScenarioState())
+                return
+            }
+            self.scenarioQueue.async { [weak self] in
+                guard let self else {
+                    finish(TunnelScenarioState())
+                    return
+                }
+                self.performScenarioEvaluation(pathNotification: false, deadline: batchDeadline, completion: finish)
+            }
         }
     }
 
@@ -2745,8 +2784,11 @@ extension PacketTunnelProvider {
             + (place.map { ":place:" + $0.scenarioID } ?? "")
         let context = ScenarioSurveyContext(network: decisionNetwork, revision: catalog.revision,
                                             policy: policy, runningID: runningID)
+        let settledMaxAge = pathNotification
+            ? ScenarioSurveyContext.Settled.pathNotificationMaxAge
+            : ScenarioSurveyContext.Settled.explicitRefreshMaxAge
         scenarioLock.lock()
-        let duplicate = pathNotification && settledSurvey?.covers(context, now: surveyStart) == true
+        let duplicate = settledSurvey?.covers(context, now: surveyStart, maxAge: settledMaxAge) == true
         // A new SSID can share its predecessor’s interface and gateway. Read it
         // before deduplicating, off the path monitor and engine queues.
         if !duplicate { settledSurvey = nil }
@@ -2830,7 +2872,7 @@ extension PacketTunnelProvider {
         var shouldSwitch = false
         let state = updateScenarioState { state in
             if pick?.scenarioID == runningID && self.lastPathSignature == network {
-                self.settledSurvey = .init(context: context, at: surveyStart)
+                self.settledSurvey = .init(context: context, at: ProcessInfo.processInfo.systemUptime)
             }
             state.lastSurvey = survey
             guard let pick else {

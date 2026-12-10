@@ -526,4 +526,159 @@ final class ConnectionTimelineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
         XCTAssertEqual(store.snapshot().sessions.first?.id, "after-purge")
     }
+
+    func testEngineStatusEventParsesLineRecoveryAndRedactsVpnToken() {
+        XCTAssertEqual(
+            TunnelEngineStatusEvent.parse(#"{"status":"disconnected"}"#),
+            .disconnected
+        )
+
+        let reconnecting = TunnelEngineStatusEvent.parse(
+            #"{"status":"line_reconnecting","line_type":"vpn","attempt":1,"max_attempts":3,"close_code":"tls-dpd-timeout"}"#
+        )
+        XCTAssertEqual(
+            reconnecting,
+            .lineReconnecting(line: "anyconnect", attempt: 1, maxAttempts: 3, closeCode: "tls-dpd-timeout")
+        )
+        XCTAssertEqual(reconnecting?.timelineStage, "line_reconnecting")
+        XCTAssertNil(reconnecting?.timelineResult)
+        XCTAssertEqual(reconnecting?.timelineDetail, "anyconnect attempt=1/3 tls-dpd-timeout")
+        XCTAssertFalse(reconnecting?.timelineDetail?.lowercased().contains("vpn") ?? true)
+
+        let connected = TunnelEngineStatusEvent.parse(
+            #"{"status":"line_connected","line_type":"vpn","attempt":2,"max_attempts":3}"#
+        )
+        XCTAssertEqual(connected?.timelineStage, "line_connected")
+        XCTAssertEqual(connected?.timelineResult, .ok)
+        XCTAssertEqual(connected?.timelineDetail, "anyconnect attempt=2/3")
+
+        let waiting = TunnelEngineStatusEvent.parse(
+            #"{"status":"line_waiting","line_type":"vpn","reason":"underlay-unavailable","attempt":0,"max_attempts":3}"#
+        )
+        XCTAssertEqual(waiting?.timelineStage, "line_waiting")
+        XCTAssertNil(waiting?.timelineResult)
+        XCTAssertEqual(waiting?.timelineDetail, "anyconnect reason=underlay-unavailable attempt=0/3")
+
+        // Unsafe / oversized tokens, vpn substrings, and booleans bridged as NSNumber are rejected.
+        let sanitized = TunnelEngineStatusEvent.parse(
+            #"{"status":"line_reconnecting","line_type":"vpn-gw","attempt":true,"max_attempts":3,"close_code":"host.example.com:443"}"#
+        )
+        XCTAssertEqual(
+            sanitized,
+            .lineReconnecting(line: "line", attempt: nil, maxAttempts: 3, closeCode: nil)
+        )
+        let overlongWaiting = TunnelEngineStatusEvent.parse(
+            #"{"status":"line_waiting","line_type":"vpn","reason":"abcdefghijklmnopqrstuvwxyz","attempt":1,"max_attempts":3}"#
+        )
+        XCTAssertEqual(
+            overlongWaiting,
+            .lineWaiting(line: "anyconnect", reason: nil, attempt: 1, maxAttempts: 3)
+        )
+        XCTAssertEqual(ConnectionTimeline.sanitized(waiting?.timelineDetail), waiting?.timelineDetail)
+        XCTAssertNil(TunnelEngineStatusEvent.parse(#"{"status":"connected"}"#))
+        XCTAssertNil(TunnelEngineStatusEvent.parse("not-json"))
+    }
+
+    func testAnyConnectFailureMessagesMapToDistinctKeywordsAndProbeClassifications() {
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect TLS control channel did not answer DPD"),
+            "dpd,tls"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect TLS control channel read timed out"),
+            "timeout,tls"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect TLS control channel was reset"),
+            "reset,tls"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect TLS control channel lost network path"),
+            "no-path,tls"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect TLS control channel reached EOF"),
+            "tls,eof"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect server requested disconnect"),
+            "peer-disconnect"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect server terminated the session"),
+            "peer-terminate"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect connection ended unexpectedly"),
+            "unexpected-close"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("outbound address probe dial failed: AnyConnect line is reconnecting"),
+            "line-reconnecting"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.classify(probeFailure: "outbound address probe dial failed: AnyConnect line is reconnecting"),
+            .connect
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("AnyConnect outbound: tunnel DNS failed to resolve example.com"),
+            "tunnel-dns-failed"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.classify(probeFailure: "AnyConnect outbound: tunnel DNS failed to resolve example.com"),
+            .dns
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.classify(probeFailure: "outbound address probe dial failed: context canceled"),
+            .cancelled
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.failureKeywords("线路探针已取消"),
+            "cancelled"
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.classify(probeFailure: "线路探针已取消"),
+            .cancelled
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.classify(
+                probeFailure: "read address probe response: context deadline exceeded (Client.Timeout or context cancellation while reading body)"
+            ),
+            .timeout
+        )
+        XCTAssertEqual(
+            ConnectionTimeline.classify(probeFailure: "AnyConnect TLS control channel read timed out"),
+            .timeout
+        )
+    }
+
+    func testReconnectSummaryOmitsUnknownStopWhenEngineDisconnectIsRecorded() throws {
+        var file = ConnectionTimeline.File()
+        file.activeSessionID = "new"
+        file.sessions = [
+            .init(
+                id: "old",
+                startedAt: 1_000,
+                events: [
+                    .init(t: 5_000, src: .tunnel, stage: "tunnel.runtime_disconnected", detail: "code=22 dpd,tls"),
+                ],
+                droppedEvents: 0,
+                runtimeDisconnect: .init(t: 5_000, src: .tunnel, stage: "tunnel.runtime_disconnected", detail: "code=22 dpd,tls")
+            ),
+            .init(
+                id: "new",
+                startedAt: 5_100,
+                events: [],
+                droppedEvents: 0,
+                startOrigin: ConnectionTimeline.StartOrigin.system.rawValue
+            ),
+        ]
+        let zh = try XCTUnwrap(ConnectionTimelineReport.reconnectSummary(file, isChinese: true))
+        XCTAssertTrue(zh.contains("引擎断开 code=22 dpd,tls"), zh)
+        XCTAssertFalse(zh.contains("停止原因未知"), zh)
+
+        let en = try XCTUnwrap(ConnectionTimelineReport.reconnectSummary(file, isChinese: false))
+        XCTAssertTrue(en.contains("Engine disconnected code=22 dpd,tls"), en)
+        XCTAssertFalse(en.contains("stop reason unknown"), en)
+    }
 }

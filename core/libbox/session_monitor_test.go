@@ -764,3 +764,22 @@ func TestStartReportsRecoverableNetworkErrorsSeparatelyFromAuthentication(t *tes
 		}
 	}
 }
+
+func TestAnyConnectLineStatusJSONIncludesSafeCloseCodeOnlyWhenPresent(t *testing.T) {
+	dpdDiag := json.RawMessage(`{"close":{"code":"tls-dpd-timeout"}}`)
+	if got := anyConnectCloseCode(dpdDiag); got != "tls-dpd-timeout" {
+		t.Fatalf("anyConnectCloseCode(dpd) = %q, want tls-dpd-timeout", got)
+	}
+	if got := anyConnectCloseCode(json.RawMessage(`{"close":{"code":"unexpected-freeform"}}`)); got != "" {
+		t.Fatalf("anyConnectCloseCode(unknown) = %q, want empty", got)
+	}
+
+	withCode := anyConnectLineStatusJSONWithCloseCode("line_reconnecting", 1, 3, "tls-dpd-timeout")
+	if !strings.Contains(withCode, `"close_code":"tls-dpd-timeout"`) {
+		t.Fatalf("status with close code = %s", withCode)
+	}
+	withoutCode := anyConnectLineStatusJSON("line_connected", 1, 3)
+	if strings.Contains(withoutCode, "close_code") {
+		t.Fatalf("status without close code unexpectedly contains close_code: %s", withoutCode)
+	}
+}

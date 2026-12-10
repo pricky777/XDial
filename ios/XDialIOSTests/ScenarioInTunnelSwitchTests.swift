@@ -89,11 +89,101 @@ final class ScenarioAutoSwitchRuleTests: XCTestCase {
         let settled = ScenarioSurveyContext.Settled(context: context(), at: 10)
         XCTAssertTrue(settled.covers(context(), now: 230))
         XCTAssertFalse(settled.covers(context(), now: 310))
+        XCTAssertTrue(settled.covers(context(), now: 14.5, maxAge: ScenarioSurveyContext.Settled.explicitRefreshMaxAge))
+        XCTAssertFalse(settled.covers(context(), now: 15.0, maxAge: ScenarioSurveyContext.Settled.explicitRefreshMaxAge))
+        XCTAssertFalse(settled.covers(context(), now: 9.0, maxAge: ScenarioSurveyContext.Settled.explicitRefreshMaxAge))
         var changed = policy
         changed.regionScenarios = [:]
         for next in [context("Office"), context(revision: "2"), context(runningID: "b"), context(rules: changed)] {
             XCTAssertFalse(settled.covers(next, now: 11))
+            XCTAssertFalse(settled.covers(next, now: 11, maxAge: ScenarioSurveyContext.Settled.explicitRefreshMaxAge))
         }
+    }
+
+    func testEvaluationCoalescerFoldsConcurrentBurstsIntoOneTrailingRun() {
+        let coalescer = ScenarioEvaluationCoalescer()
+        final class RunnerState: @unchecked Sendable {
+            var runs: [(deadline: TimeInterval, finish: @Sendable (TunnelScenarioState) -> Void)] = []
+            var replies: [(caller: Int, runningID: String?)] = []
+        }
+        let tracker = RunnerState()
+        let runner: ScenarioEvaluationCoalescer.Runner = { deadline, finish in
+            tracker.runs.append((deadline.uptime, finish))
+        }
+
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(requested: 100, now: 100), completion: { state in
+            tracker.replies.append((1, state.runningScenarioID))
+        }, run: runner)
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(requested: 110, now: 100), completion: { state in
+            tracker.replies.append((2, state.runningScenarioID))
+        }, run: runner)
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(requested: 125, now: 100), completion: { state in
+            tracker.replies.append((3, state.runningScenarioID))
+        }, run: runner)
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(requested: 115, now: 100), completion: { state in
+            tracker.replies.append((4, state.runningScenarioID))
+        }, run: runner)
+
+        XCTAssertEqual(tracker.runs.count, 1)
+        tracker.runs[0].finish(TunnelScenarioState(runningScenarioID: "first"))
+
+        XCTAssertEqual(tracker.runs.count, 2, "all three concurrent callers must coalesce into one trailing run")
+        XCTAssertEqual(tracker.runs[1].deadline, 125, "trailing batch must carry the freshest deadline")
+        XCTAssertEqual(tracker.replies.map(\.caller), [1])
+        XCTAssertEqual(tracker.replies.map(\.runningID), ["first"])
+
+        tracker.runs[1].finish(TunnelScenarioState(runningScenarioID: "second"))
+        XCTAssertEqual(tracker.runs.count, 2)
+        XCTAssertEqual(tracker.replies.map(\.caller), [1, 2, 3, 4])
+        XCTAssertEqual(tracker.replies.map(\.runningID), ["first", "second", "second", "second"])
+    }
+
+    func testEvaluationCoalescerDrainsPendingWaitersOnTeardown() {
+        let coalescer = ScenarioEvaluationCoalescer()
+        final class Tracker: @unchecked Sendable {
+            var finishFirst: (@Sendable (TunnelScenarioState) -> Void)?
+            var runCount = 0
+            var drainedState: TunnelScenarioState?
+        }
+        let tracker = Tracker()
+        let runner: ScenarioEvaluationCoalescer.Runner = { _, finish in
+            tracker.runCount += 1
+            tracker.finishFirst = finish
+        }
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(now: 100), completion: { _ in }, run: runner)
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(now: 101), completion: { state in
+            tracker.drainedState = state
+        }, run: runner)
+
+        let stopped = TunnelScenarioState(runningScenarioID: nil)
+        coalescer.drainPending(with: stopped)
+        XCTAssertEqual(tracker.drainedState, stopped)
+
+        tracker.finishFirst?(stopped)
+        XCTAssertEqual(tracker.runCount, 1, "drained pending batch must not launch after teardown")
+    }
+
+    func testEvaluationCoalescerAllowsReentrantEnqueueFromCompletion() {
+        let coalescer = ScenarioEvaluationCoalescer()
+        final class Tracker: @unchecked Sendable {
+            var runCount = 0
+            var completed: [String?] = []
+        }
+        let tracker = Tracker()
+        let runner: ScenarioEvaluationCoalescer.Runner = { _, finish in
+            tracker.runCount += 1
+            finish(TunnelScenarioState(runningScenarioID: "run-\(tracker.runCount)"))
+        }
+
+        coalescer.enqueue(deadline: ScenarioSwitchDeadline(now: 100), completion: { first in
+            tracker.completed.append(first.runningScenarioID)
+            coalescer.enqueue(deadline: ScenarioSwitchDeadline(now: 101), completion: { second in
+                tracker.completed.append(second.runningScenarioID)
+            }, run: runner)
+        }, run: runner)
+
+        XCTAssertEqual(tracker.runCount, 2)
+        XCTAssertEqual(tracker.completed, ["run-1", "run-2"])
     }
 
     func testWiFiIdentityDistinguishesNetworksWithIdenticalInterfaceAndGateway() {

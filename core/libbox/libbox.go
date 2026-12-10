@@ -171,6 +171,7 @@ type Libbox struct {
 	traffic               trafficCounter
 	stateLocks            []*os.File
 	anyConnectDiagnostics stdjson.RawMessage
+	lastBridgeStats       engine.VPNBridgeStats
 	anyConnectLine        *anyConnectLineRuntime
 	anyConnectConfig      engine.VPNConfig
 	// anyConnectRuntimeIdentity is an opaque, Provider-memory-only identity
@@ -1400,6 +1401,7 @@ func (l *Libbox) Diagnostics() string {
 		TunInBytes:            platform.TunInBytes,
 		TunOutPackets:         platform.TunOutPackets,
 		TunOutBytes:           platform.TunOutBytes,
+		Bridge:                l.lastBridgeStats,
 		AnyConnectOutbound:    runtimeSnapshot.AnyConnectOutbound,
 		UnderlayDNS:           runtimeSnapshot.UnderlayDNS,
 		EnterpriseDNS:         runtimeSnapshot.EnterpriseDNS,
@@ -1422,6 +1424,15 @@ func (l *Libbox) Diagnostics() string {
 		return `{"running":false,"last_error":"diagnostics encoding failed"}`
 	}
 	return string(data)
+}
+
+func (l *Libbox) setBridgeLocked(bridge *engine.VPNBridge) {
+	if bridge != nil {
+		l.lastBridgeStats = engine.VPNBridgeStats{}
+	} else if l.bridge != nil {
+		l.lastBridgeStats = l.bridge.Stats()
+	}
+	l.bridge = bridge
 }
 
 // Start 连接 AnyConnect 服务端,起 gVisor 网桥,再用 configJSON 启动进程内 sing-box。
@@ -1636,6 +1647,7 @@ func (l *Libbox) coldStart(
 	l.lastError = ""
 	l.dnsJSON = ""
 	l.anyConnectDiagnostics = nil
+	l.lastBridgeStats = engine.VPNBridgeStats{}
 	l.anyConnectLine = nil
 	l.anyConnectConfig = engine.VPNConfig{}
 	l.anyConnectRuntimeIdentity = ""
@@ -1846,14 +1858,14 @@ func (l *Libbox) coldStart(
 				l.tailscaleEndpointTag = tailscaleSpec.endpointTag
 			}
 			if capability != nil {
-				l.bridge = capabilitySnapshot.bridge
+				l.setBridgeLocked(capabilitySnapshot.bridge)
 				l.session = capabilitySnapshot.session
 				l.anyConnectLine = capabilitySnapshot.line
 				l.anyConnectConfig = capabilitySnapshot.config
 				l.anyConnectRuntimeIdentity = runtimeIdentity
 				l.dnsJSON = capabilitySnapshot.dnsJSON
 			} else {
-				l.bridge = nil
+				l.setBridgeLocked(nil)
 				l.session = nil
 			}
 			l.generation++
@@ -3019,7 +3031,7 @@ func (l *Libbox) CommitPreparedSwitch() error {
 	l.activeAnyConnectCapability = candidate.anyConnectCapability
 	if candidate.anyConnectCapability != nil {
 		snapshot := candidate.anyConnectCapability.snapshot()
-		l.bridge = snapshot.bridge
+		l.setBridgeLocked(snapshot.bridge)
 		l.session = snapshot.session
 		l.anyConnectLine = snapshot.line
 		l.anyConnectConfig = snapshot.config
@@ -3036,7 +3048,8 @@ func (l *Libbox) CommitPreparedSwitch() error {
 		if previousAnyConnect != nil {
 			l.generation++
 		}
-		l.bridge = nil
+		l.setBridgeLocked(nil)
+		l.lastBridgeStats = engine.VPNBridgeStats{}
 		l.session = nil
 		l.dnsJSON = ""
 		l.anyConnectLine = nil
@@ -3371,7 +3384,7 @@ func (l *Libbox) monitorSession(generation uint64, cSess *session.ConnSession) {
 		l.mu.Unlock()
 		return
 	}
-	l.bridge = nil
+	l.setBridgeLocked(nil)
 	l.session = nil
 	l.dnsJSON = "[]"
 	l.anyConnectDiagnostics = anyConnectDiagnostics
@@ -3509,7 +3522,7 @@ func (l *Libbox) reconnectAnyConnect(
 		} else {
 			line.activate(bridge, dnsServers)
 		}
-		l.bridge = bridge
+		l.setBridgeLocked(bridge)
 		l.session = cSess
 		l.dnsJSON = dnsJSON
 		l.lastError = ""
@@ -3747,7 +3760,7 @@ func (l *Libbox) detachRunningLocked() (
 	stateLocks := l.stateLocks
 	detachedLineRuntimes := l.lineRuntimes.detachAll()
 	l.box = nil
-	l.bridge = nil
+	l.setBridgeLocked(nil)
 	l.anyConnectLine = nil
 	l.anyConnectConfig = engine.VPNConfig{}
 	l.anyConnectRuntimeIdentity = ""

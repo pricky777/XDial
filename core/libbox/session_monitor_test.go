@@ -296,12 +296,32 @@ func runSessionMonitor(l *Libbox, generation uint64, cSess *session.ConnSession)
 func TestSessionMonitorUnexpectedCloseCleansStateAndReportsInOrder(t *testing.T) {
 	cb := &sessionMonitorCallback{}
 	l := &Libbox{cb: cb, platform: &xdPlatformInterface{}}
-	cSess := &session.ConnSession{CloseChan: make(chan struct{})}
+	cSess := newStartTestSession()
 	generation := installMonitoredSession(l, cSess)
 	done := runSessionMonitor(l, generation, cSess)
 
-	close(cSess.CloseChan)
-	<-done
+	stop := sync.OnceFunc(func() {
+		close(cSess.CloseChan)
+		<-done
+	})
+	defer stop()
+	l.bridge.Start(cSess)
+	conn, err := l.bridge.DialUDP(nil, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 53), Port: 53})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("bridge diagnostics")); err != nil {
+		t.Fatal(err)
+	}
+	var sentBytes uint64
+	select {
+	case payload := <-cSess.PayloadOutTLS:
+		sentBytes = uint64(len(payload.Data))
+	case <-time.After(time.Second):
+		t.Fatal("no packet reached the tunnel")
+	}
+	stop()
 
 	if l.IsRunning() {
 		t.Fatal("unexpectedly closed session must not remain running")
@@ -319,6 +339,10 @@ func TestSessionMonitorUnexpectedCloseCleansStateAndReportsInOrder(t *testing.T)
 	}
 	if diagnosticState.LastError != unexpectedSessionCloseError {
 		t.Fatalf("last error = %q, want %q", diagnosticState.LastError, unexpectedSessionCloseError)
+	}
+	if diagnosticState.HandshakeCompleted || diagnosticState.Bridge.UpPackets != 1 || diagnosticState.Bridge.UpBytes != sentBytes {
+		t.Fatalf("final bridge stats = %+v, handshake = %v; want 1 packet, %d bytes, no live handshake",
+			diagnosticState.Bridge, diagnosticState.HandshakeCompleted, sentBytes)
 	}
 
 	events := cb.snapshot()

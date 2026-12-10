@@ -12,6 +12,7 @@
   <activity android:name=".MainActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
+  <activity android:name=".CloudHostActivity" android:exported="false" android:windowSoftInputMode="stateAlwaysHidden|adjustResize"/>
   <activity android:name=".OfflineRulesActivity" android:exported="false"/>
   <activity android:name=".ScenariosActivity" android:exported="false"/>
   <activity android:name=".ProfileSourcesActivity" android:exported="false"/>

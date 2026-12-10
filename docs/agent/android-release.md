@@ -33,6 +33,18 @@ python3 scripts/build-android.py --mode ci
 “固定构建步骤”不等于跨机器字节完全相同：JDK 补丁版本、主机架构、签名材料也会影响
 结果。本地连续两次构建的 APK 哈希已比对，跨主机字节复现仍须独立验证。
 
+## 公司预置
+
+与 iPhone、Mac、Apple TV 共用同一份 `Seed.json`（`xdial-mobile-seed` 格式）。构建时设置
+`XDIAL_PRIVATE_CONFIG_DIR=<授权私有目录>`（旧名 `XDIAL_IOS_PRIVATE_CONFIG_DIR` 仍可用），
+Gradle 的 `embedPrivateSeed` 把其中的 `Seed.json` 放进 APK 的 `assets/PrivateConfig/`；未设置时只读取
+被忽略的 `ios/PrivateConfig/Seed.json`，两处都没有就不带预置，App 从空配置开始。指定的目录不存在时构建失败。
+
+- App 只在首次安装时采用预置；预置无效时记录日志并从空配置开始，不阻断启动。「恢复默认配置」重新采用包内预置；包内没有预置时清空为初始配置，与 iOS 一致。
+- 地区映射写入配置的 `region_scenarios`，由场景控制器使用；包内不附带预置目录中的 `RuleSets/`，也不做按 `revision` 的升级合并。
+- 交付前核对包内预置与授权来源一致：`unzip -p app.apk assets/PrivateConfig/Seed.json | cmp - <授权私有目录>/Seed.json`。
+  `cmd/xdial-seed check` 暂不支持 Android 包。
+
 ## 版本规则
 
 - `android/version.properties` 保存人工版本名和本地 versionCode。所有 Gradle 入口

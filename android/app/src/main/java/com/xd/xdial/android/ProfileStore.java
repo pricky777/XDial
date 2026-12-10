@@ -14,11 +14,16 @@ import libbox.Libbox;
 // Keep the entire profile encrypted: protocol URLs may themselves carry secrets.
 final class ProfileStore {
  private final AtomicFile file,legacy;
+ private final Context context;
  private static final byte[] LIBRARY_AAD="xdial-profile-library-v3".getBytes(StandardCharsets.UTF_8);
  ProfileStore(Context c) {
-  this(c.getNoBackupFilesDir());
+  this(c.getNoBackupFilesDir(),c.getApplicationContext());
  }
  private ProfileStore(File directory) {
+  this(directory,null);
+ }
+ private ProfileStore(File directory,Context context){
+  this.context=context;
   file=new AtomicFile(new File(directory,"profiles.enc"));
   legacy=new AtomicFile(new File(directory,"profile.enc"));
  }
@@ -35,15 +40,39 @@ final class ProfileStore {
   return (javax.crypto.SecretKey)store.getKey("xdial-profile", null);
  }
  void save(String text) throws Exception {
-  synchronized(ProfileStore.class){writeLibrary(Libbox.applyProfileLibraryRuntime(readLibrary(),text));}
+  synchronized(ProfileStore.class){String library=readLibrary();writeLibrary(Libbox.applyProfileLibraryRuntime(library,text));}
+ }
+ void saveScenarioDraft(String expected,String draft)throws Exception{
+  synchronized(ProfileStore.class){
+   if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection active");
+   String before=readLibrary();
+   if(!Libbox.profileLibraryRuntime(before).equals(expected))throw new IOException("Stale scenario draft");
+   writeLibrary(Libbox.applyProfileLibraryRuntime(before,draft));
+  }
  }
  void saveIdleScenario(String text)throws Exception{
-  synchronized(ProfileStore.class){if(TunnelService.active)throw new IOException("Connection is active");writeLibrary(Libbox.applyProfileLibraryRuntime(readLibrary(),text));}
+  synchronized(ProfileStore.class){if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection is active");save(text);}
+ }
+ void saveIdleResource(String expected,String draft)throws Exception{
+  synchronized(MobileSelection.class){
+   synchronized(ProfileStore.class){
+    if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection is active");
+    if(!expected.equals(load()))throw new IOException("Configuration changed; reopen editor");
+    save(draft);
+   }
+   MobileSelection.invalidate();
+  }
+ }
+ /** Like iOS: the bundled preset when present, otherwise an empty configuration. */
+ void restoreDefaults()throws Exception{
+  synchronized(MobileSelection.class){synchronized(ProfileStore.class){if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection active");
+   String fresh=Libbox.newProfileLibrary(CompanySeed.bundledProfile(context));Libbox.profileLibrarySummary(fresh);writeLibrary(fresh);}MobileSelection.invalidate();}
  }
  void saveSelection(String text)throws Exception{
-  synchronized(ProfileStore.class){writeLibrary(Libbox.applyProfileLibrarySelection(readLibrary(),text));}
+  synchronized(ProfileStore.class){String library=readLibrary();writeLibrary(Libbox.applyProfileLibrarySelection(library,text));}
  }
  String load() throws Exception {synchronized(ProfileStore.class){return Libbox.profileLibraryRuntime(readLibrary());}}
+ void forgetVpnAccount(String original,String id)throws Exception{saveIdleResource(original,VpnAccounts.forget(original,id));}
  String librarySnapshot()throws Exception{synchronized(ProfileStore.class){return readLibrary();}}
  String remoteSource(String id)throws Exception{synchronized(ProfileStore.class){return Libbox.profileLibraryRemoteSource(readLibrary(),id);}}
  String summary()throws Exception{synchronized(ProfileStore.class){return Libbox.profileLibrarySummary(readLibrary());}}
@@ -51,7 +80,11 @@ final class ProfileStore {
   synchronized(ProfileStore.class){org.json.JSONObject result=new org.json.JSONObject(Libbox.prepareProfileLibraryTailscaleSetup(readLibrary()));writeLibrary(result.getString("library"));return result.getString("line_id");}
  }
  void selectSource(String id)throws Exception{synchronized(ProfileStore.class){writeLibrary(Libbox.selectProfileLibrarySource(readLibrary(),id));}}
- void removeSource(String id)throws Exception{synchronized(ProfileStore.class){writeLibrary(Libbox.removeProfileLibrarySource(readLibrary(),id));}}
+ void removeSource(String id)throws Exception{
+  synchronized(ProfileStore.class){
+   writeLibrary(Libbox.removeProfileLibrarySource(readLibrary(),id));
+  }
+ }
  String identityNamespace(String base,String namespace)throws Exception{
   synchronized(ProfileStore.class){return Libbox.resolveProfileLibraryIdentityNamespace(readLibrary(),base,namespace);}
  }
@@ -61,14 +94,19 @@ final class ProfileStore {
  void commitPreview(String preview)throws Exception{
   synchronized(ProfileStore.class){if(TunnelService.active)throw new IOException("Connection is active");writeLibrary(Libbox.commitProfileLibraryPreview(readLibrary(),preview));}
  }
+ private static boolean storeAbsent(AtomicFile store){
+  File base=store.getBaseFile();
+  for(String suffix:new String[]{"",".bak",".new"})if(!java.nio.file.Files.notExists(new File(base+suffix).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))return false;
+  return true;
+ }
  private String readLibrary()throws Exception{
-  byte[] bytes;
-  try{bytes=file.readFully();}catch(FileNotFoundException missing){
-   if(file.getBaseFile().exists())throw new IOException("Configuration storage inaccessible");
-   String original="";try{original=decrypt(readLegacy(),false);}catch(FileNotFoundException noLegacy){if(legacy.getBaseFile().exists()||new File(legacy.getBaseFile()+".bak").exists())throw new IOException("Legacy configuration inaccessible");}
-   String library=Libbox.newProfileLibrary(original);writeLibrary(library);return library;
+  if(!storeAbsent(file)){
+   String library=decrypt(file.readFully(),true);Libbox.profileLibrarySummary(library);return library;
   }
-  String library=decrypt(bytes,true);Libbox.profileLibrarySummary(library);return library;
+  String initial;
+  if(!storeAbsent(legacy))initial=decrypt(readLegacy(),false);
+  else initial=context==null?"":CompanySeed.initialProfile(context);
+  String library=Libbox.newProfileLibrary(initial);writeLibrary(library);return library;
  }
  private byte[] readLegacy()throws Exception{
   // AtomicFile.openRead may restore/delete legacy backups. Migration reads the

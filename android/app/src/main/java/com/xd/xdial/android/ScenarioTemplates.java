@@ -20,7 +20,8 @@ final class ScenarioTemplates {
  private final LinkedHashMap<String,JSONObject> lines=new LinkedHashMap<>();
  private String direct="",vpn="",proxy="";
 
- ScenarioTemplates(String draft)throws JSONException{this(draft,ScenarioTemplates::outboundUsable);}
+ private final Predicate<String> tailscaleSignedIn;
+ ScenarioTemplates(String draft,Predicate<String> tailscaleSignedIn)throws JSONException{this(draft,ScenarioTemplates::outboundUsable,tailscaleSignedIn);}
 
  /** Asks the core's existing connection planner whether this line can generate
   * an outbound, so protocol validation is not duplicated on Android. */
@@ -34,7 +35,8 @@ final class ScenarioTemplates {
  }
 
  /** outboundUsable decides proxy lines (tests may substitute it). */
- ScenarioTemplates(String draft,Predicate<JSONObject> outboundUsable)throws JSONException{
+ ScenarioTemplates(String draft,Predicate<JSONObject> outboundUsable,Predicate<String> tailscaleSignedIn)throws JSONException{
+  this.tailscaleSignedIn=tailscaleSignedIn;
   profile=new JSONObject(draft);JSONArray catalog=profile.optJSONArray("lines");
   for(int index=0;catalog!=null&&index<catalog.length();index++){
    JSONObject line=catalog.getJSONObject(index);lines.put(line.optString("id"),line);
@@ -63,7 +65,7 @@ final class ScenarioTemplates {
   switch(line.optString("type")){
    case "direct":return true;
    case "vpn":return VpnAccounts.complete(line);
-   case "tailscale":return line.optBoolean("tailscale_authenticated");
+   case "tailscale":return tailscaleSignedIn.test(line.optString("id"));
    case "selector":case "urltest":return hasLeaf(line);
    default:return outboundUsable.test(line);
   }

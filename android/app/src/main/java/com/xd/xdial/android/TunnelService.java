@@ -119,7 +119,7 @@ public final class TunnelService extends VpnService {
   });return START_NOT_STICKY;}
   if("tailscale-logout".equals(action)){enqueue(()->{
    if(core==null||!ownsSetup(requestedLine))return;
-   try{core.tailscaleLogout("tailscale-"+setupLine);tailscaleStatus="";setupMessage="已退出登录";}
+   try{core.tailscaleLogout("tailscale-"+setupLine);TailscaleSignIn.record(this,setupLine,false);tailscaleStatus="";setupMessage="已退出登录";}
    catch(Exception error){setupMessage="退出登录未完成，请检查网络后重试";}
   });return START_NOT_STICKY;}
   if("tailscale-select".equals(action)){final String node=intent.getStringExtra("node");enqueue(()->{
@@ -129,6 +129,7 @@ public final class TunnelService extends VpnService {
     ProfileStore store=new ProfileStore(this);
     String updated=TailscaleExit.save(store.load(),setupLine,fresh,node);
     // Retire the setup identity owner before publishing a data-session binding.
+    TailscaleSignIn.record(this,setupLine,true);
     stopCore();store.save(updated);MobileSelection.invalidate();state="Tailscale 出口节点已保存";finish();
    }catch(Exception error){setupMessage="节点暂不可用或无法保存，请刷新后重试";if(core==null){state="无法保存场景，原配置保留";finish();}}
   });return START_NOT_STICKY;}
@@ -429,7 +430,7 @@ public final class TunnelService extends VpnService {
  }
  private void refreshTailscale(long epoch){
   if(core==null||!settingUp||coreEpoch!=epoch)return;
-  try{tailscaleStatus=core.tailscaleStatus("tailscale-"+setupLine);}
+  try{tailscaleStatus=core.tailscaleStatus("tailscale-"+setupLine);if(TailscaleSignIn.running(tailscaleStatus))TailscaleSignIn.record(this,setupLine,true);}
   catch(Exception error){tailscaleStatus="";setupMessage="暂时无法读取账号状态";}
   statusRefresh=worker.schedule(()->refreshTailscale(epoch),2000,TimeUnit.MILLISECONDS);
  }

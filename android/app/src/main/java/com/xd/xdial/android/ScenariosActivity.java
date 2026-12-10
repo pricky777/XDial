@@ -48,7 +48,7 @@ public final class ScenariosActivity extends LocalizedActivity {
  private void chooseTemplate(){
   if(!editable())return;
   try{
-   ScenarioTemplates templates=new ScenarioTemplates(draft);ScenarioTemplates.Kind[] kinds=ScenarioTemplates.Kind.values();
+   ScenarioTemplates templates=new ScenarioTemplates(draft,id->TailscaleSignIn.signedIn(this,id));ScenarioTemplates.Kind[] kinds=ScenarioTemplates.Kind.values();
    String[] titles=new String[kinds.length];for(int index=0;index<kinds.length;index++)titles[index]=local(kinds[index].chinese,kinds[index].english);
    ArrayAdapter<String> choices=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,titles){
     @Override public boolean areAllItemsEnabled(){return false;}
@@ -66,7 +66,7 @@ public final class ScenariosActivity extends LocalizedActivity {
   if(TunnelService.active||TunnelService.settingUp)return;
   try{
    String expected=new ProfileStore(host).load();
-   ScenarioTemplates templates=new ScenarioTemplates(expected);
+   ScenarioTemplates templates=new ScenarioTemplates(expected,id->TailscaleSignIn.signedIn(host,id));
    PopupMenu menu=host.newAddMenu();
    for(ScenarioTemplates.Kind kind:ScenarioTemplates.Kind.values()){
     String title=host.t(kind.chinese,kind.english);
@@ -89,7 +89,7 @@ public final class ScenariosActivity extends LocalizedActivity {
  }
  private void chooseExit(JSONObject view,String current,String first,Value done){
   try{PopupMenu menu=new PopupMenu(this,pickerAnchor==null?content:pickerAnchor,Gravity.END);if(android.os.Build.VERSION.SDK_INT>=29)menu.setForceShowIcon(true);java.util.ArrayList<String> ids=new java.util.ArrayList<>();if(first!=null){ids.add("");menu.getMenu().add(1,1,1,first);}JSONObject profile=new JSONObject(draft);JSONArray lines=view.getJSONArray("lines");
-   for(int pos=0;pos<lines.length();pos++){JSONObject item=lines.getJSONObject(pos);if(!item.optBoolean("enabled"))continue;String id=item.getString("id");JSONObject line=HomeCard.byId(profile.optJSONArray("lines"),id);String type=line.optString("type");if(type.equals("vpn")&&(line.optString("vpn_server").trim().isEmpty()||line.optString("vpn_username").trim().isEmpty()||line.optString("vpn_password").isEmpty()))continue;if(type.equals("tailscale")&&(!line.optBoolean("tailscale_authenticated")||!local("跟随默认","Follow default").equals(first)&&line.optString("tailscale_exit_node").trim().isEmpty()))continue;ids.add(id);menu.getMenu().add(1,ids.size(),ids.size(),exitLabel(item)).setIcon(type.equals("vpn")?R.drawable.home_office:id.equals("direct")||type.equals("direct")?R.drawable.exit_direct:R.drawable.settings_globe);}
+   for(int pos=0;pos<lines.length();pos++){JSONObject item=lines.getJSONObject(pos);if(!item.optBoolean("enabled"))continue;String id=item.getString("id");JSONObject line=HomeCard.byId(profile.optJSONArray("lines"),id);String type=line.optString("type");if(type.equals("vpn")&&(line.optString("vpn_server").trim().isEmpty()||line.optString("vpn_username").trim().isEmpty()||line.optString("vpn_password").isEmpty()))continue;if(type.equals("tailscale")&&(!TailscaleSignIn.signedIn(this,id)||!local("跟随默认","Follow default").equals(first)&&line.optString("tailscale_exit_node").trim().isEmpty()))continue;ids.add(id);menu.getMenu().add(1,ids.size(),ids.size(),exitLabel(item)).setIcon(type.equals("vpn")?R.drawable.home_office:id.equals("direct")||type.equals("direct")?R.drawable.exit_direct:R.drawable.settings_globe);}
    if(current!=null&&!ids.contains(current)){ids.add(current);menu.getMenu().add(1,ids.size(),ids.size(),local("当前出口不可用","Current route unavailable")).setEnabled(false);}menu.getMenu().setGroupCheckable(1,current!=null,true);if(current!=null)menu.getMenu().findItem(ids.indexOf(current)+1).setChecked(true);menu.setOnMenuItemClickListener(item->{String target=ids.get(item.getItemId()-1);if(!target.equals(current))try{done.accept(target);}catch(Exception failure){status.setText(local("未能修改出口","Could not change exit"));}return true;});menu.show();
   }catch(Exception failure){status.setText(local("无法读取出口","Could not read exits"));}
  }

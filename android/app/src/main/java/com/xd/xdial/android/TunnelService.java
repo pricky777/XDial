@@ -92,6 +92,9 @@ public final class TunnelService extends VpnService {
  private String candidateKey,candidateSSID,candidateCountry;
  private long candidateMode;
  private long countryRevision=-1,countryMode;
+ // A failed lookup is retried in the background; the selection stays meanwhile.
+ private static final long COUNTRY_RETRY_MS=60_000;
+ private long countryRetryAt=Long.MAX_VALUE;
  private String cachedCountry="",countrySSID="";
  private Libbox_ countryProbe;
  @Override public void onCreate(){super.onCreate();connectivity=getSystemService(ConnectivityManager.class);}
@@ -481,6 +484,7 @@ public final class TunnelService extends VpnService {
      if(countryProbe==null)probeCountry(selection,underlay,ssid,revision,mode);
      return;
     }
+    if(cachedCountry.isEmpty()&&countryProbe==null&&SystemClock.elapsedRealtime()>=countryRetryAt)probeCountry(selection,underlay,ssid,revision,mode);
     country=cachedCountry;
    }
    synchronized(selection){
@@ -497,6 +501,7 @@ public final class TunnelService extends VpnService {
  }
  private void cacheCountry(String country,String ssid,long revision,long mode){
   cachedCountry=country;countrySSID=ssid;countryRevision=revision;countryMode=mode;
+  countryRetryAt=country.isEmpty()?SystemClock.elapsedRealtime()+COUNTRY_RETRY_MS:Long.MAX_VALUE;
  }
  private void probeCountry(MobileSelection selection,Network network,String ssid,long revision,long mode)throws Exception{
   Libbox_ probe=Libbox.new_(null);bindProtector(probe,network);

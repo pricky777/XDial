@@ -10,7 +10,10 @@ import org.json.JSONObject;
 
 final class SafeProfileExport {
  private static final String[] OMIT_LINE={"identity_profile_id","identity_hostname","vpn_username","vpn_password","ss_password","trojan_password","vmess_uuid","anytls_password","tailscale_auth_key","group_url"};
- private static final Pattern TEXT=Pattern.compile("[\\p{L}\\p{M}\\p{N} _.*(),-]*");
+ // Names the app itself writes use separators such as "·" (scenario templates,
+ // cloud host lines). ":", "/" and "@", which form addresses or credentials,
+ // stay rejected; numeric networks are checked by NETWORK.
+ private static final Pattern TEXT=Pattern.compile("[\\p{L}\\p{M}\\p{N} _.*(),\\-·・（）【】「」、，。&+']*");
  private static final Pattern NETWORK=Pattern.compile("[0-9a-fA-F:.]+(?:/[0-9]{1,3})?");
 
  static byte[] encode(String runtime,int limit)throws Exception{
@@ -62,7 +65,7 @@ final class SafeProfileExport {
   }
  }
 
- private static void checkText(Object value,boolean cidr)throws Exception{
+ static void checkText(Object value,boolean cidr)throws Exception{
   if(value instanceof JSONObject){
    JSONObject object=(JSONObject)value;
    for(Iterator<String> keys=object.keys();keys.hasNext();){

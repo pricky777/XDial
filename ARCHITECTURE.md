@@ -566,6 +566,12 @@ Android 同时将 LinkProperties 的 DNS 顺序传给 Go 编译器，Go 用它�
 DNS fallback transport，平台不自行解析或裁决。禁止把固定公共 DNS 的可达性
 当作所有 Underlay 的前提。
 
+Android 与 iOS 同样分工：自动场景的“Wi-Fi > 地区”优先级由 `core/mobile` 场景控制器裁决，
+平台只上报 Wi-Fi 名称和出口地区；场景模板、已有 VPN 账号的查看与修改、Tailscale 出口保存、公司预置
+读取都在平台层实现，与 iOS 的 `ScenarioTemplate`、`AppState` 账号与出口处理、`MobileSeed` 对应。
+模板挑选代理线路时，能否生成出站由核心现有的 `GenerateConnectionPlan` 判定。
+公司预置与其他平台共用同一份 `Seed.json`，构建时注入，代码不含公司内容。
+
 当前仅完成隔离模拟器 Direct 的 DNS/HTTPS 接入验收；协议自建 socket、登录、
 自动场景、网络恢复与 Apple 控制面迁移尚未交付，详见
 [全平台计划](docs/plans/cross-platform.md)与[Android 验收](docs/verification/android-checkpoint.md)。

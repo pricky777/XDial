@@ -66,9 +66,11 @@ func TestVPNBridgeSYNOffersSACK(t *testing.T) {
 	}
 }
 
-// lossyLink connects two channel endpoints with one-way delay and random
-// loss. Delivery is FIFO, like a single tunnel, so loss is never confused with
-// reordering.
+// lossyLink carries one direction between two channel endpoints with one-way
+// delay and random loss. Delivery is FIFO, like a single tunnel, so loss is
+// never confused with reordering. Its RNG and burst counter are not
+// goroutine-safe: each direction needs its own link, so a burst started by a
+// data packet only drops data packets and never reverse-direction ACKs.
 type lossyLink struct {
 	delay   time.Duration
 	loss    float64 // probability that a loss burst starts at a packet
@@ -174,9 +176,10 @@ func measureLossyDownload(t *testing.T, bridgeSACK bool, senderCC string, rtt ti
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	link := &lossyLink{delay: rtt / 2, loss: loss, burst: burst, rng: rand.New(rand.NewSource(seed))}
-	go link.pump(ctx, bridge.ep.Endpoint, serverEP)
-	go link.pump(ctx, serverEP, bridge.ep.Endpoint)
+	uplink := &lossyLink{delay: rtt / 2, loss: loss, burst: burst, rng: rand.New(rand.NewSource(seed))}
+	downlink := &lossyLink{delay: rtt / 2, loss: loss, burst: burst, rng: rand.New(rand.NewSource(seed + 1))}
+	go uplink.pump(ctx, bridge.ep.Endpoint, serverEP)
+	go downlink.pump(ctx, serverEP, bridge.ep.Endpoint)
 
 	ln, err := gonet.ListenTCP(server, tcpip.FullAddress{NIC: 1, Addr: serverAddr, Port: 443}, ipv4.ProtocolNumber)
 	if err != nil {

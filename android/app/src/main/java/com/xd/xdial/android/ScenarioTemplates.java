@@ -44,8 +44,8 @@ final class ScenarioTemplates {
   for(JSONObject line:lines.values()){
    String id=line.optString("id");if(id.isEmpty()||!usable(line,outboundUsable))continue;
    switch(line.optString("type")){
-    case "direct":if(direct.isEmpty())direct=id;break;
-    case "vpn":if(vpn.isEmpty())vpn=id;break;
+    case "direct":if(direct.isEmpty()){direct=id;}break;
+    case "vpn":if(vpn.isEmpty()){vpn=id;}break;
     default:if(proxy.isEmpty())proxy=id;
    }
   }
@@ -104,6 +104,6 @@ final class ScenarioTemplates {
    if(line!=null&&line.optString("type").equals("tailscale")&&line.optString("tailscale_exit_node").trim().isEmpty())continue;
    result.put(binding(OUTBOUND_TEST,target));break;
   }
-  for(int index=0;index<ordinary.length();index++)result.put(ordinary.getJSONObject(index));return result;
+  for(int index=0;index<ordinary.length();index++){result.put(ordinary.getJSONObject(index));}return result;
  }
 }

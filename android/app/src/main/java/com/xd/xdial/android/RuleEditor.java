@@ -83,7 +83,7 @@ final class RuleEditor {
  }
  private String lines(String key){
   JSONArray values=original.optJSONArray(key);StringBuilder result=new StringBuilder();
-  for(int pos=0;values!=null&&pos<values.length();pos++){if(pos>0)result.append('\n');result.append(values.optString(pos));}return result.toString();
+  for(int pos=0;values!=null&&pos<values.length();pos++){if(pos>0){result.append('\n');}result.append(values.optString(pos));}return result.toString();
  }
  private void form(boolean manual){
   int selected=formatIndex(original.optString("format"));
@@ -138,7 +138,7 @@ final class RuleEditor {
   }catch(java.net.URISyntaxException invalid){return false;}
  }
  private static boolean contains(JSONArray values,String id){
-  for(int pos=0;values!=null&&pos<values.length();pos++)if(id.equals(values.optString(pos)))return true;return false;
+  for(int pos=0;values!=null&&pos<values.length();pos++){if(id.equals(values.optString(pos)))return true;}return false;
  }
  private boolean referenced()throws JSONException{
   JSONArray scenes=draft.optJSONArray("scenarios");
@@ -162,7 +162,7 @@ final class RuleEditor {
    try{InetAddress.getByName(address);return true;}catch(Exception invalid){return false;}
   }
   String[] octets=address.split("\\.",-1);if(bits>32||octets.length!=4)return false;
-  for(String octet:octets)if(!octet.matches("0|[1-9][0-9]{0,2}")||Integer.parseInt(octet)>255)return false;return true;
+  for(String octet:octets){if(!octet.matches("0|[1-9][0-9]{0,2}")||Integer.parseInt(octet)>255)return false;}return true;
  }
  private JSONArray values(EditText field,boolean domain){
   JSONArray result=new JSONArray();for(String raw:field.getText().toString().split("\n")){
@@ -182,7 +182,7 @@ final class RuleEditor {
     String title=name.getText().toString().trim();if(title.isEmpty()){name.setError(host.t("请输入名称","Enter a name"));name.requestFocus();return;}
     rule.put("id",id).put("name",title).put("enabled",enabled.isChecked());
     if(domains!=null){
-     JSONArray domainList=values(domains,true);if(domainList==null)return;JSONArray ranges=values(cidrs,false);if(ranges==null)return;
+     JSONArray domainList=values(domains,true);if(domainList==null){return;}JSONArray ranges=values(cidrs,false);if(ranges==null)return;
      rule.put("type","manual").put("domains",domainList).put("cidrs",ranges);
     }else{
      String remote=url.getText().toString().trim();if(remote.isEmpty())remote=original.optString("url");
@@ -204,7 +204,7 @@ final class RuleEditor {
     for(java.util.Iterator<String> keys=changes.keys();keys.hasNext();){String key=keys.next();rule.put(key,changes.get(key));}
    }
    new ProfileStore(host).saveIdleResource(expected,next.toString());
-  }catch(Exception failure){host.runOnUiThread(()->{if(!alive(host))return;saving=false;if(editor!=null)editor.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);notice(host,host.t("未保存。请断开连接并重新打开规则后重试。","Not saved. Disconnect and reopen the rule before retrying."));});return;}
-  host.runOnUiThread(()->{if(alive(host)){if(editor!=null)editor.dismiss();host.reload();}});
+  }catch(Exception failure){host.runOnUiThread(()->{if(!alive(host)){return;}saving=false;if(editor!=null){editor.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);}notice(host,host.t("未保存。请断开连接并重新打开规则后重试。","Not saved. Disconnect and reopen the rule before retrying."));});return;}
+  host.runOnUiThread(()->{if(alive(host)){if(editor!=null){editor.dismiss();}host.reload();}});
  }
 }

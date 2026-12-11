@@ -87,7 +87,7 @@ final class LineEditor {
   }
   else if(type.equals("ss")||java.util.Arrays.asList(TYPES).contains(type)){
    field(prefix+"_server","服务器","Server");if(!type.equals("vpn"))field(prefix+"_port","端口","Port");
-   if(type.equals("vpn"))field("vpn_username","用户名","Username");if(prefix.equals("ss"))field("ss_method","加密方法","Cipher method");
+   if(type.equals("vpn")){field("vpn_username","用户名","Username");}if(prefix.equals("ss"))field("ss_method","加密方法","Cipher method");
    if(type.equals("vmess"))field("vmess_uuid","UUID","UUID");else field(prefix+"_password","密码","Password");
    if(type.equals("trojan")||type.equals("anytls"))field(prefix+"_sni","SNI","SNI");
    if(type.equals("vmess"))field("vmess_alt_id","Alter ID","Alter ID");
@@ -107,7 +107,7 @@ final class LineEditor {
     result.remove(key);continue;
    }
    if(key.equals("vmess_alt_id")){
-    try{int number=Integer.parseInt(value);if(number<0||number>65535)throw new NumberFormatException();result.put(key,number);}catch(NumberFormatException invalid){input.setError(host.t("请输入 0–65535","Enter 0 to 65535"));return null;}
+    try{int number=Integer.parseInt(value);if(number<0||number>65535){throw new NumberFormatException();}result.put(key,number);}catch(NumberFormatException invalid){input.setError(host.t("请输入 0–65535","Enter 0 to 65535"));return null;}
    }else if(key.endsWith("_port")){
     int port;try{port=Integer.parseInt(value);}catch(NumberFormatException invalid){port=0;}
     if(port<1||port>65535){input.setError(host.t("端口须为 1–65535","Enter a port from 1 to 65535"));return null;}result.put(key,port);

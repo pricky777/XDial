@@ -49,6 +49,6 @@ final class SettingsForm {
  void foot(String text){TextView view=label(text,14,secondary);view.setPadding(dp(12),dp(6),dp(12),0);root.addView(view);}
  void passage(LinearLayout parent,String text,boolean report){
   TextView view=label(text,report?15:16,ink);view.setPadding(dp(16),dp(12),dp(16),dp(12));view.setLineSpacing(dp(2),1);view.setTextIsSelectable(true);
-  if(report)view.setTypeface(Typeface.MONOSPACE);parent.addView(view);
+  if(report){view.setTypeface(Typeface.MONOSPACE);}parent.addView(view);
  }
 }

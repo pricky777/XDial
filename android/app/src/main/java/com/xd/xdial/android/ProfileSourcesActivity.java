@@ -70,11 +70,11 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   downloading=false;setBusy(true);status.setText(local("正在读取配置来源…","Reading profile sources…"));rows.removeAllViews();
   files.execute(()->{
    try{JSONObject summary=new JSONObject(new ProfileStore(this).summary());runOnUiThread(()->render(summary,message));}
-   catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;setBusy(false);status.setText(local("无法解密或读取配置库。原文件保留，请检查本机存储后重试。","Couldn’t decrypt or read the profile library. The original file is unchanged. Check local storage and try again."));});}
+   catch(Exception e){runOnUiThread(()->{if(isDestroyed()){return;}setBusy(false);status.setText(local("无法解密或读取配置库。原文件保留，请检查本机存储后重试。","Couldn’t decrypt or read the profile library. The original file is unchanged. Check local storage and try again."));});}
   });
  }
  private void render(JSONObject summary,String message){
-  if(isDestroyed())return;setBusy(false);rows.removeAllViews();
+  if(isDestroyed()){return;}setBusy(false);rows.removeAllViews();
   status.setText(!message.isEmpty()?message:TunnelService.active?local("连接期间仅可查看来源。","Sources are read-only while connected."):local("已保存 ","Saved global scenarios: ")+summary.optInt("scenarios")+local(" 个全局场景。选择编辑来源不会切换场景。",". Choosing a source to edit won’t switch scenarios."));
   JSONArray sources=summary.optJSONArray("sources");if(sources==null)return;
   for(int i=0;i<sources.length();i++){
@@ -103,12 +103,12 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle(id.isEmpty()?local("添加来源","Add source"):local("更新来源","Update source")).setView(fields).setNegativeButton(local("取消","Cancel"),null).setNeutralButton(local("选择文件","Choose file"),null).setPositiveButton(local("预览","Preview"),null).create();
   dialog.setOnShowListener(d->{dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
-    if(!canEdit()||!hasName(name))return;pendingID=id;pendingName=id.isEmpty()?name.getText().toString().trim():existingName;content.setText("");dialog.dismiss();
+    if(!canEdit()||!hasName(name)){return;}pendingID=id;pendingName=id.isEmpty()?name.getText().toString().trim():existingName;content.setText("");dialog.dismiss();
     Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
     try{startActivityForResult(pick,PICK_PROFILE);}catch(Exception e){pendingID="";pendingName="";status.setText(local("系统文件选择器不可用，请稍后重试或粘贴内容。","The file picker is unavailable. Try again later or paste the content."));}
    });
    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-    if(!canEdit()||!hasName(name))return;String text=content.getText().toString(),label=id.isEmpty()?name.getText().toString().trim():existingName;content.setText("");dialog.dismiss();prepare(()->text,label,id);
+    if(!canEdit()||!hasName(name)){return;}String text=content.getText().toString(),label=id.isEmpty()?name.getText().toString().trim():existingName;content.setText("");dialog.dismiss();prepare(()->text,label,id);
    });
   });dialog.setOnDismissListener(d->content.setText(""));dialog.show();
  }
@@ -130,7 +130,7 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
  }
 
  private void prepareExport(){
-  if(!canEdit())return;setBusy(true);status.setText(local("正在检查配置是否可安全导出…","Checking whether the profile can be exported safely…"));
+  if(!canEdit()){return;}setBusy(true);status.setText(local("正在检查配置是否可安全导出…","Checking whether the profile can be exported safely…"));
   files.execute(()->{
    try{
     byte[] document=SafeProfileExport.encode(new ProfileStore(this).load(),MAX_BYTES);
@@ -152,7 +152,7 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   setBusy(true);status.setText(local("正在写入配置文件…","Writing profile file…"));
   files.execute(()->{
    try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
-    if(output==null)throw new IOException();output.write(document);
+    if(output==null){throw new IOException();}output.write(document);
    }catch(Exception e){runOnUiThread(()->{if(!isDestroyed())reload(local("导出写入失败，请删除可能不完整的目标文件并重试。","Export failed. Delete the potentially incomplete file and try again."));});return;}
    runOnUiThread(()->{if(!isDestroyed())reload(local("配置已导出，不含凭据；导入后需重新填写。","Profile exported without credentials. Enter them again after importing."));});
   });
@@ -178,10 +178,10 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   catch(Exception e){status.setText(local("来源信息不可用，原配置保留。请重新添加来源。","Source information is unavailable. The original profile is unchanged. Add the source again."));}
  }
  private void startOnline(String url,String line,String name,String id){
-  if(!canEdit())return;downloading=true;setBusy(true);status.setText(local("正在准备下载；尚未修改配置…","Preparing download. No changes have been made…"));final int generation=++onlineGeneration;
+  if(!canEdit()){return;}downloading=true;setBusy(true);status.setText(local("正在准备下载；尚未修改配置…","Preparing download. No changes have been made…"));final int generation=++onlineGeneration;
   files.execute(()->{
    try{String library=new ProfileStore(this).librarySnapshot();runOnUiThread(()->{
-    if(isDestroyed()||generation!=onlineGeneration){if(!isDestroyed())reload(local("已取消下载。","Download canceled."));return;}
+    if(isDestroyed()||generation!=onlineGeneration){if(!isDestroyed()){reload(local("已取消下载。","Download canceled."));}return;}
     try{
      onlineRequest=OnlineProfileImport.begin(library,url,line,name,id,result->{
       if(isDestroyed())return;boolean cancelled=onlineRequest!=null&&onlineRequest.cancelled;onlineRequest=null;
@@ -202,13 +202,13 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   setBusy(true);status.setText(local("正在校验配置并生成预览…","Validating the profile and preparing a preview…"));rows.removeAllViews();
   files.execute(()->{
    try{
-    if(TunnelService.active)throw new IOException("Session started");String result=prepare.read();
+    if(TunnelService.active){throw new IOException("Session started");}String result=prepare.read();
     runOnUiThread(()->showPreview(result));
    }catch(Exception e){runOnUiThread(()->{if(!isDestroyed())reload(local("无法导入：请检查 JSON 格式、2 MB 大小限制、资源引用和 SSID 是否冲突。更新来源不能移除正在使用的线路或规则。原配置保留。","Import failed. Check the JSON format, the 2 MB size limit, resource references, and conflicting Wi-Fi names. A source update can’t remove lines or rules that are in use. The original profile is unchanged."));});}
   });
  }
  private void showPreview(String result){
-  if(isDestroyed())return;downloading=false;setBusy(false);
+  if(isDestroyed()){return;}downloading=false;setBusy(false);
   try{
    JSONObject value=new JSONObject(result);preview=result;
    String message=value.optInt("lines")+local(" 条线路 · "," lines · ")+value.optInt("rules")+local(" 份规则\n"," rules\n")+(value.optBoolean("updating")?local("更新来源资源，保留所有全局场景。","Update source resources and keep all global scenarios."):local("添加 ","Scenario templates to add: ")+value.optInt("scenarios")+local(" 个场景模板，当前场景保持不变。",". The selected scenario won’t change."));

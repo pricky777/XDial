@@ -100,9 +100,9 @@ final class HomeCard {
   GradientDrawable bg=shape(surface,dp(ctx,22));if(selected)bg.setStroke(Math.round(dp(ctx,3)/2f),accent);
   row.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf((accent&0xffffff)|0x1f000000),grouped?null:bg,grouped?shape(0xffffffff,0):null));if(!grouped)row.setElevation(dp(ctx,1));
   if(grouped)row.setPadding(inset,dp(ctx,10),inset,dp(ctx,10));
-  LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);if(!grouped)params.topMargin=dp(ctx,10);parent.addView(row,params);
+  LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);if(!grouped){params.topMargin=dp(ctx,10);}parent.addView(row,params);
   int resource=account?(ctx.getString(R.string.hh_signed_out).equals(subtitle)?R.drawable.home_account_add:R.drawable.home_account):scenarioDrawable(symbol);
-  ImageView badge=image(ctx,grouped?R.drawable.home_account:resource,selected?surface:accent);if(!account)badge.setBackground(shape(selected?accent:(accent&0xffffff)|0x1f000000,dp(ctx,13)));int badgeSize=dp(ctx,grouped?30:44);row.addView(badge,badgeSize,badgeSize);
+  ImageView badge=image(ctx,grouped?R.drawable.home_account:resource,selected?surface:accent);if(!account){badge.setBackground(shape(selected?accent:(accent&0xffffff)|0x1f000000,dp(ctx,13)));}int badgeSize=dp(ctx,grouped?30:44);row.addView(badge,badgeSize,badgeSize);
   LinearLayout copy=new LinearLayout(ctx);copy.setOrientation(LinearLayout.VERTICAL);copy.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);copy.setPaddingRelative(dp(ctx,14),0,dp(ctx,8),0);row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
   TextView name=new TextView(ctx);name.setIncludeFontPadding(false);name.setTextSize(17);name.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));name.setTextColor(ctx.getColor(R.color.home_card_ink));name.setText(title);copy.addView(name);
   TextView detail=new TextView(ctx);detail.setIncludeFontPadding(false);detail.setTextSize(15);detail.setTextColor(ctx.getColor(R.color.home_card_secondary));detail.setText(subtitle);

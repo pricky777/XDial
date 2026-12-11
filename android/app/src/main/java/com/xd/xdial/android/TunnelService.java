@@ -72,7 +72,7 @@ public final class TunnelService extends VpnService {
   try {worker.execute(()->{if(!destroyed)action.run();});}catch(RejectedExecutionException ignored){}
  }
  private final ConnectivityManager.NetworkCallback networks=new ConnectivityManager.NetworkCallback() {
-  @Override public void onAvailable(Network network) {clearObservation();invalidateImport(network,null,false);observedNetworkRevision.incrementAndGet();enqueue(()->{if(!active||endOnNetworkChange(network))return;underlay=network;links=null;capabilities=null;blocked=false;});}
+  @Override public void onAvailable(Network network) {clearObservation();invalidateImport(network,null,false);observedNetworkRevision.incrementAndGet();enqueue(()->{if(!active||endOnNetworkChange(network)){return;}underlay=network;links=null;capabilities=null;blocked=false;});}
   @Override public void onCapabilitiesChanged(Network network,NetworkCapabilities value) {enqueue(()->{
    if(!network.equals(underlay))return;
    int validated=NetworkCapabilities.NET_CAPABILITY_VALIDATED;
@@ -81,7 +81,7 @@ public final class TunnelService extends VpnService {
   });}
   @Override public void onLinkPropertiesChanged(Network network,LinkProperties value) {invalidateImport(network,value,false);observedNetworkRevision.incrementAndGet();enqueue(()->{if(network.equals(underlay)){links=value;observe();}});}
   @Override public void onBlockedStatusChanged(Network network,boolean value) {if(value)invalidateImport(network,null,true);observedNetworkRevision.incrementAndGet();enqueue(()->{if(network.equals(underlay)){blocked=value;observe();}});}
-  @Override public void onLost(Network network) {clearObservation();invalidateImport(network,null,true);observedNetworkRevision.incrementAndGet();enqueue(()->{if(network.equals(underlay)){if(endOnNetworkChange(null))return;underlay=null;links=null;capabilities=null;updatePath("",false);}});}
+  @Override public void onLost(Network network) {clearObservation();invalidateImport(network,null,true);observedNetworkRevision.incrementAndGet();enqueue(()->{if(network.equals(underlay)){if(endOnNetworkChange(null)){return;}underlay=null;links=null;capabilities=null;updatePath("",false);}});}
  };
  private final ConnectivityManager.NetworkCallback defaultNetwork=new ConnectivityManager.NetworkCallback(){
   @Override public void onAvailable(Network network){enqueue(TunnelService.this::acquireSystemNetwork);}
@@ -174,7 +174,7 @@ public final class TunnelService extends VpnService {
  }
  private Notice displayedNotice;
  private static final java.util.ArrayDeque<String> timeline=new java.util.ArrayDeque<>();
- private static synchronized void event(String label){if(timeline.size()==20)timeline.removeFirst();String time=new java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.ROOT).format(new java.util.Date());timeline.addLast(time+"  "+label);}
+ private static synchronized void event(String label){if(timeline.size()==20){timeline.removeFirst();}String time=new java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.ROOT).format(new java.util.Date());timeline.addLast(time+"  "+label);}
  static synchronized String recentEvents(){return timeline.isEmpty()?"暂无记录":String.join("\n",timeline);}
  static synchronized String recentEvents(Context context){return ServiceText.display(context,recentEvents());}
  private synchronized void beginNotification(){
@@ -511,7 +511,7 @@ public final class TunnelService extends VpnService {
    String observed="";try{observed=probe.probeAndroidUnderlayCountry(dns,6000);}catch(Exception ignored){}
    final String result=observed;
    enqueue(()->{
-    if(countryProbe!=probe)return;countryProbe=null;
+    if(countryProbe!=probe){return;}countryProbe=null;
     if(!stopRequested&&coreReady&&network.equals(underlay)&&revision==observedNetworkRevision.get()&&mode==selection.modeRevision()){
      cacheCountry(result,ssid,revision,mode);surveyConnected();
     }
@@ -642,7 +642,7 @@ public final class TunnelService extends VpnService {
   state=message;finish();
  }
  private void finish(){showNotice(Notice.STOPPING);try{cleanup();}finally{removeNotification();stopSelf();}}
- private void cancelPreparation(){stopRequested=true;showNotice(Notice.STOPPING);OnlineProfileImport request=profileImport;if(request!=null)request.cancelled=true;switchRequests.incrementAndGet();Libbox_ preparing=core;if(preparing!=null)preparing.cancelPreparation();}
- @Override public void onRevoke(){if(noticeSession.end())ConnectionAlerts.disconnected(this,true);cancelPreparation();enqueue(()->{finishProblem(HomeProblem.Kind.VPN,"VPN 授权已撤销");});}
+ private void cancelPreparation(){stopRequested=true;showNotice(Notice.STOPPING);OnlineProfileImport request=profileImport;if(request!=null){request.cancelled=true;}switchRequests.incrementAndGet();Libbox_ preparing=core;if(preparing!=null)preparing.cancelPreparation();}
+ @Override public void onRevoke(){if(noticeSession.end()){ConnectionAlerts.disconnected(this,true);}cancelPreparation();enqueue(()->{finishProblem(HomeProblem.Kind.VPN,"VPN 授权已撤销");});}
  @Override public void onDestroy(){noticeSession.end();destroyed=true;cancelPreparation();probes.shutdownNow();worker.execute(this::cleanup);worker.shutdown();super.onDestroy();}
 }

@@ -33,7 +33,7 @@ final class ResourceDeletion {
      checkLine(draft,library,id);break;
     case 1:
      if(builtInRule(id))throw new Blocked("内建连接验收规则不可删除。","Built-in connectivity rules cannot be deleted.");
-     if(ruleInUse(draft,entry))throw new Blocked("请先解除场景对该规则的引用。","Remove scenario references to this rule first.");break;
+     if(ruleInUse(draft,entry)){throw new Blocked("请先解除场景对该规则的引用。","Remove scenario references to this rule first.");}break;
     case 2:
      if(id.equals(draft.optString("active_scenario_id")))throw new Blocked("请先切换到其他场景。","Select another scenario first.");
      try{draft=new JSONObject(Libbox.editScenario(draft.toString(),new JSONObject().put("action","delete").put("id",id).toString()));}
@@ -46,8 +46,8 @@ final class ResourceDeletion {
   String result=outcome;host.runOnUiThread(()->{if(!host.isDestroyed()&&!host.isFinishing()){host.reload();message(host,result);}});
  }
  private static int unique(JSONArray entries,String id)throws JSONException{
-  int found=-1;for(int pos=0;pos<entries.length();pos++)if(id.equals(entries.getJSONObject(pos).getString("id"))){if(found>=0)throw new JSONException("Duplicate ID");found=pos;}
-  if(found<0)throw new JSONException("Missing ID");return found;
+  int found=-1;for(int pos=0;pos<entries.length();pos++)if(id.equals(entries.getJSONObject(pos).getString("id"))){if(found>=0){throw new JSONException("Duplicate ID");}found=pos;}
+  if(found<0){throw new JSONException("Missing ID");}return found;
  }
  static boolean builtInRule(String id){return "xdial-connectivity-direct".equals(id)||"xdial-connectivity-anyconnect".equals(id);}
  static boolean ruleInUse(JSONObject profile,JSONObject rule)throws JSONException{
@@ -57,7 +57,7 @@ final class ResourceDeletion {
   ids.add(rule.getString("id"));JSONArray children=rule.optJSONArray("conditions");for(int pos=0;children!=null&&pos<children.length();pos++)ruleIds(children.getJSONObject(pos),ids);
  }
  private static boolean intersects(JSONArray values,HashSet<String> ids)throws JSONException{
-  for(int pos=0;values!=null&&pos<values.length();pos++)if(ids.contains(values.getString(pos)))return true;return false;
+  for(int pos=0;values!=null&&pos<values.length();pos++){if(ids.contains(values.getString(pos)))return true;}return false;
  }
  private static void checkScenes(JSONObject draft,HashSet<String> rules)throws JSONException,Blocked{
   JSONArray scenes=draft.getJSONArray("scenarios");for(int pos=0;pos<scenes.length();pos++){

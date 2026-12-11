@@ -48,7 +48,7 @@ public final class OfflineRulesActivity extends LocalizedActivity {
   busy=true;status.setText(local("正在检查本机副本…","Checking local copies…"));rows.removeAllViews();
   files.execute(()->{
    try{JSONArray list=new JSONArray(Libbox.listOfflineRuleSets(new ProfileStore(this).load(),root()));runOnUiThread(()->render(list,message));}
-   catch(Exception error){runOnUiThread(()->{if(isDestroyed())return;busy=false;status.setText(local("无法读取规则。请返回导入有效配置后重试。","Couldn’t read the rules. Go back, import a valid profile, and try again."));});}
+   catch(Exception error){runOnUiThread(()->{if(isDestroyed()){return;}busy=false;status.setText(local("无法读取规则。请返回导入有效配置后重试。","Couldn’t read the rules. Go back, import a valid profile, and try again."));});}
   });
  }
  private void render(JSONArray list,String message){

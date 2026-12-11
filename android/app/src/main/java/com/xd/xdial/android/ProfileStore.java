@@ -51,7 +51,7 @@ final class ProfileStore {
   }
  }
  void saveIdleScenario(String text)throws Exception{
-  synchronized(ProfileStore.class){if(TunnelService.active||TunnelService.settingUp)throw new IOException("Connection is active");save(text);}
+  synchronized(ProfileStore.class){if(TunnelService.active||TunnelService.settingUp){throw new IOException("Connection is active");}save(text);}
  }
  void saveIdleResource(String expected,String draft)throws Exception{
   synchronized(MobileSelection.class){

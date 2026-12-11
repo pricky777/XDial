@@ -109,7 +109,7 @@ public final class CloudHostForm {
    new Thread(()->{
     byte[] bytes=new byte[65536];int count=0;boolean read=false;
     try(InputStream stream=owner.host.getContentResolver().openInputStream(uri)){
-     while(stream!=null&&count<bytes.length){int size=stream.read(bytes,count,bytes.length-count);if(size<0){read=true;break;}if(size==0)break;count+=size;}
+     while(stream!=null&&count<bytes.length){int size=stream.read(bytes,count,bytes.length-count);if(size<0){read=true;break;}if(size==0){break;}count+=size;}
     }catch(Exception unavailable){read=false;}
     final int length=read?count:-1;
     owner.host.runOnUiThread(()->{try{

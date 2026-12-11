@@ -137,7 +137,7 @@ final class DialView extends View {
  private void drawStop(Canvas canvas,float inner,float outer){canvas.drawLine(cos(STOP)*inner,sin(STOP)*inner,cos(STOP)*outer,sin(STOP)*outer,paint);}
  private float dp(float value){return value*getResources().getDisplayMetrics().density;}
  private void advance(float dt){
-  if(phase!=Phase.WORKING){if(active<0 && rotation>0)unwind(dt);return;}
+  if(phase!=Phase.WORKING){if(active<0 && rotation>0){unwind(dt);}return;}
   elapsed+=dt;
   switch(stage){
    case GAP:
@@ -179,7 +179,7 @@ final class DialView extends View {
     if(Math.hypot(x,y)>DISC+Math.max(DISC*.11f,dp(9)/scale()))return false;
     downX=event.getX();downY=event.getY();lastAngle=angle;moved=false;atStop=false;
     candidate=phase==Phase.WORKING?-1:holeAt(x,y);
-    setPressed(true);if(candidate>=0)getParent().requestDisallowInterceptTouchEvent(true);invalidate();return true;
+    setPressed(true);if(candidate>=0){getParent().requestDisallowInterceptTouchEvent(true);}invalidate();return true;
    case MotionEvent.ACTION_POINTER_DOWN:
     moved=true;candidate=-1;finishTouch();return true;
    case MotionEvent.ACTION_MOVE:
@@ -197,7 +197,7 @@ final class DialView extends View {
     }return true;
    case MotionEvent.ACTION_UP:
     boolean click=!moved && Math.hypot(event.getX()-downX,event.getY()-downY)<=slop;
-    finishTouch();if(click)performClick();return true;
+    finishTouch();if(click){performClick();}return true;
    case MotionEvent.ACTION_CANCEL:finishTouch();return true;
   }
   return super.onTouchEvent(event);

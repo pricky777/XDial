@@ -49,6 +49,12 @@ extension AppState {
         settings["automaticScenario"] = String(ScenarioAutoPilot.isAutoEnabled)
         settings["iosLiveActivity"] = String(ConnectionActivityController.isEnabledByUser)
         settings["iosSystemOnDemand"] = String(systemOnDemandEnabled)
+        let onDemandEncoder = JSONEncoder()
+        onDemandEncoder.outputFormatting = [.sortedKeys]
+        if let data = try? onDemandEncoder.encode(onDemandConfiguration),
+           let json = String(data: data, encoding: .utf8) {
+            settings["iosOnDemandConfig"] = json
+        }
         #endif
         #endif
         #if !os(tvOS)
@@ -81,7 +87,13 @@ extension AppState {
             ConnectionActivityController.isEnabledByUser = value
             MobileAppRuntime.connectionActivity?.preferenceChanged()
         }
-        if let value = settings["iosSystemOnDemand"].flatMap(Bool.init), value != systemOnDemandEnabled { systemOnDemandEnabled = value }
+        if let rawConfig = settings["iosOnDemandConfig"],
+           let data = rawConfig.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(OnDemandConfiguration.self, from: data) {
+            if decoded != onDemandConfiguration { onDemandConfiguration = decoded }
+        } else if let value = settings["iosSystemOnDemand"].flatMap(Bool.init), value != systemOnDemandEnabled {
+            systemOnDemandEnabled = value
+        }
         if let value = settings["automaticScenario"].flatMap(Bool.init) {
             UserDefaults.standard.set(value, forKey: ScenarioAutoPilot.autoEnabledKey)
         }

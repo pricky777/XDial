@@ -368,18 +368,35 @@ struct HomeView: View {
     }
 
     /// 点连接时，如果刚换过网络还没来得及判断，先等这一下，免得用错场景。
+    /// 若当前网络命中按需连接的自动断开规则（例如处于排除的 Wi-Fi），本次手动连接暂不启用系统按需，
+    /// 避免刚连上就被系统按需规则立刻断开。
     private func connectAfterCheckingNetwork() {
         app.cancelPendingLaunchConnection()
-        guard autoScenario, !autoPilot.isFresh else {
+        let needsNetworkCheck = (autoScenario && !autoPilot.isFresh)
+            || (app.onDemandConfiguration.usesNetworkRules && app.onDemandConfiguration.isEffectiveOnDemandEnabled)
+        guard needsNetworkCheck else {
             app.connect()
             return
         }
         isPreparingConnection = true
         Task {
-            await refreshAutoScenario()
+            if autoScenario && !autoPilot.isFresh {
+                await refreshAutoScenario()
+            }
+            var allowSystemOnDemand = true
+            if app.onDemandConfiguration.usesNetworkRules
+                && app.onDemandConfiguration.isEffectiveOnDemandEnabled {
+                let ssid = await NetworkProbe.currentSSID()
+                if app.onDemandConfiguration.matchesDisconnectRule(
+                    interface: autoPilot.currentInterfaceKind,
+                    ssid: ssid
+                ) {
+                    allowSystemOnDemand = false
+                }
+            }
             isPreparingConnection = false
             if app.canConnect {
-                app.connect()
+                app.connect(allowSystemOnDemand: allowSystemOnDemand)
             } else if app.activeScenarioNeedsSignIn, let line = app.accountLine {
                 presentSignIn(line.id)
             }
@@ -427,6 +444,7 @@ struct HomeView: View {
         case "connected": return app.tr("已连接", "Connected")
         default:
             if app.waitingForNetwork { return app.tr("等待网络恢复…", "Waiting for Network…") }
+            if app.onDemandStandby { return app.tr("按需待命", "On-Demand Standby") }
             if isPreparingConnection { return app.tr("正在判断网络…", "Checking the Network…") }
             if app.activeScenarioNeedsSignIn { return app.tr("还没登录", "Not Signed In") }
             return app.tr("未连接", "Not Connected")
@@ -444,6 +462,9 @@ struct HomeView: View {
         }
         if app.hasFormalTunnel {
             return app.tr("轻点拨盘断开", "Tap the dial to disconnect")
+        }
+        if app.onDemandStandby {
+            return app.tr("当前网络不自动开启；轻点拨盘停用按需", "Paused on this network; tap the dial to disable on-demand")
         }
         if app.activeScenarioNeedsSignIn {
             return app.hasCompanyPreset
@@ -563,13 +584,14 @@ struct HomeView: View {
             return app.tr("取消 Tailscale 设置", "Cancel Tailscale Setup")
         }
         if app.hasFormalTunnel { return app.tr("断开", "Disconnect") }
+        if app.onDemandStandby { return app.tr("停用按需连接", "Disable On-Demand") }
         if isWorking { return app.tr("取消连接", "Cancel Connecting") }
         return app.tr("连接", "Connect")
     }
 
     private func dialTapped() {
         guard !isPreparingConnection else { return }
-        if app.waitingForNetwork || app.hasFormalTunnel || status == "connecting" || status == "reconnecting" {
+        if app.waitingForNetwork || app.onDemandStandby || app.hasFormalTunnel || status == "connecting" || status == "reconnecting" {
             app.disconnect()
         } else if app.tailscaleSetupLineID != nil {
             app.finishTailscaleSetup()

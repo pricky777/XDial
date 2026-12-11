@@ -1,6 +1,122 @@
 import Foundation
 import Security
 
+/// 系统级按需连接配置。
+/// - `keepAlive`: 「保持运行」模式（全接口 `.any` 连接规则，与基于网络条件的按需连接互斥）。
+/// - `onDemandEnabled`: 基于网络类型与 Wi-Fi SSID 自动开启或关闭 VPN。
+/// - `wifiEnabled`: 在 Wi-Fi 下启用 VPN；启用时 `excludedSSIDs` 中的 Wi-Fi 自动断开，
+///   关闭时所有 Wi-Fi 自动断开，但 `includedSSIDs` 中的 Wi-Fi 例外自动开启。
+/// - `cellularEnabled`: 在蜂窝网络下启用 VPN；关闭时切到蜂窝网络自动断开。
+struct OnDemandConfiguration: Codable, Equatable, Sendable {
+    enum NetworkInterfaceKind: Equatable, Sendable {
+        case wifi
+        case cellular
+        case other
+    }
+
+    var keepAlive: Bool
+    var onDemandEnabled: Bool
+    var wifiEnabled: Bool
+    var excludedSSIDs: [String]
+    var includedSSIDs: [String]
+    var cellularEnabled: Bool
+
+    init(
+        keepAlive: Bool = true,
+        onDemandEnabled: Bool = false,
+        wifiEnabled: Bool = true,
+        excludedSSIDs: [String] = [],
+        includedSSIDs: [String] = [],
+        cellularEnabled: Bool = true
+    ) {
+        self.keepAlive = keepAlive
+        self.onDemandEnabled = onDemandEnabled
+        self.wifiEnabled = wifiEnabled
+        self.excludedSSIDs = Self.normalizeSSIDs(excludedSSIDs)
+        self.includedSSIDs = Self.normalizeSSIDs(includedSSIDs)
+        self.cellularEnabled = cellularEnabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case keepAlive = "keep_alive"
+        case onDemandEnabled = "on_demand_enabled"
+        case wifiEnabled = "wifi_enabled"
+        case excludedSSIDs = "excluded_ssids"
+        case includedSSIDs = "included_ssids"
+        case cellularEnabled = "cellular_enabled"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        keepAlive = try container.decodeIfPresent(Bool.self, forKey: .keepAlive) ?? true
+        onDemandEnabled = try container.decodeIfPresent(Bool.self, forKey: .onDemandEnabled) ?? false
+        wifiEnabled = try container.decodeIfPresent(Bool.self, forKey: .wifiEnabled) ?? true
+        excludedSSIDs = Self.normalizeSSIDs(
+            try container.decodeIfPresent([String].self, forKey: .excludedSSIDs) ?? []
+        )
+        includedSSIDs = Self.normalizeSSIDs(
+            try container.decodeIfPresent([String].self, forKey: .includedSSIDs) ?? []
+        )
+        cellularEnabled = try container.decodeIfPresent(Bool.self, forKey: .cellularEnabled) ?? true
+    }
+
+    static let defaultKeepAlive = OnDemandConfiguration(keepAlive: true)
+    static let disabled = OnDemandConfiguration(keepAlive: false, onDemandEnabled: false)
+
+    static func normalizeSSIDs(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    var normalizedExcludedSSIDs: [String] { Self.normalizeSSIDs(excludedSSIDs) }
+    var normalizedIncludedSSIDs: [String] { Self.normalizeSSIDs(includedSSIDs) }
+
+    /// 是否处于基于网络条件的按需连接模式（非「保持运行」）。
+    var usesNetworkRules: Bool {
+        !keepAlive && onDemandEnabled
+    }
+
+    /// 实际是否需要向系统启用 On-Demand。
+    /// 若仅勾选「按需连接」但 Wi-Fi、指定 SSID 与蜂窝均未启用，则不启用系统规则，
+    /// 避免只写入 Disconnect 规则导致用户无法连接。
+    var isEffectiveOnDemandEnabled: Bool {
+        if keepAlive { return true }
+        guard onDemandEnabled else { return false }
+        #if os(iOS)
+        return wifiEnabled || !normalizedIncludedSSIDs.isEmpty || cellularEnabled
+        #else
+        return wifiEnabled
+        #endif
+    }
+
+    /// 评估当前物理网络是否命中规则型按需的「自动断开」条件。
+    func matchesDisconnectRule(interface: NetworkInterfaceKind, ssid: String?) -> Bool {
+        guard usesNetworkRules, isEffectiveOnDemandEnabled else { return false }
+        let trimmedSSID = ssid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch interface {
+        case .wifi:
+            if wifiEnabled {
+                return !trimmedSSID.isEmpty && normalizedExcludedSSIDs.contains(trimmedSSID)
+            } else {
+                if !trimmedSSID.isEmpty && normalizedIncludedSSIDs.contains(trimmedSSID) {
+                    return false
+                }
+                return true
+            }
+        case .cellular:
+            return !cellularEnabled
+        case .other:
+            return false
+        }
+    }
+}
+
 struct OnDemandStartEnvelope: Codable, Equatable, Sendable {
     static let currentFormat = "xdial-on-demand-start"
     // v3: acceptance_plan 同时记录所有生成的 Tailscale endpoint readiness；

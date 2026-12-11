@@ -1634,6 +1634,38 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(app.systemOnDemandState, .failed("simulated failure"))
     }
 
+    func testOnDemandConfigurationPersistsStandbyAndCloudPreferences() async {
+        let persistence = makePersistence()
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: persistence)
+
+        let expected = OnDemandConfiguration(
+            keepAlive: false,
+            onDemandEnabled: true,
+            wifiEnabled: true,
+            excludedSSIDs: ["Office-WiFi", "Home-5G"],
+            includedSSIDs: [],
+            cellularEnabled: true
+        )
+        app.onDemandConfiguration = expected
+        XCTAssertTrue(app.systemOnDemandEnabled)
+
+        manager.simulateSystemOnDemandActive()
+        await Task.yield()
+        XCTAssertFalse(app.waitingForNetwork)
+        XCTAssertTrue(app.onDemandStandby)
+
+        let reloaded = AppState(engine: RuntimeSpyEngine(), persistence: persistence)
+        XCTAssertEqual(reloaded.onDemandConfiguration, expected)
+        XCTAssertTrue(reloaded.systemOnDemandEnabled)
+
+        let exported = app.cloudPreferences()
+        let imported = AppState(engine: RuntimeSpyEngine(), persistence: makePersistence())
+        imported.applyCloudPreferences(exported)
+        XCTAssertEqual(imported.onDemandConfiguration, expected)
+    }
+
     func testAppStateStronglyRetainsTunnelManager() {
         let engine = RuntimeSpyEngine()
         var manager: RuntimeSpyManager? = RuntimeSpyManager(engine: engine)

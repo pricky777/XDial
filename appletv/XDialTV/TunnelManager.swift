@@ -825,9 +825,10 @@ enum SystemOnDemandReconnectPolicy {
     static func shouldArm(
         userEnabled: Bool,
         tunnelReady: Bool,
-        hasStartEnvelope: Bool
+        hasStartEnvelope: Bool,
+        allowDisconnectedArm: Bool = false
     ) -> Bool {
-        userEnabled && tunnelReady && hasStartEnvelope
+        userEnabled && (tunnelReady || allowDisconnectedArm) && hasStartEnvelope
     }
 
     static func shouldSuspendActiveProfile(
@@ -1115,6 +1116,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var activeStartAttemptID: String?
     private(set) var activeAcceptancePlan: TunnelAcceptancePlan?
     private var systemOnDemandRequested = false
+    private var onDemandConfiguration: OnDemandConfiguration = .defaultKeepAlive
+    private var onDemandArmGeneration = 0
     #if os(iOS)
     private var systemOnDemandPreferencesLoaded = false
     private var appAutoReconnectEnabled = true
@@ -1521,19 +1524,182 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     #endif
 
     func setSystemOnDemandEnabled(_ enabled: Bool) {
+        var next = onDemandConfiguration
+        if enabled {
+            if !next.isEffectiveOnDemandEnabled {
+                next.keepAlive = true
+            }
+        } else {
+            next.keepAlive = false
+            next.onDemandEnabled = false
+        }
+        setSystemOnDemandConfiguration(next)
+    }
+
+    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration) {
+        let previous = onDemandConfiguration
+        onDemandConfiguration = configuration
+        let enabled = configuration.isEffectiveOnDemandEnabled
         systemOnDemandRequested = enabled
         if enabled {
             guard !systemOnDemandSuspendedForSetup else {
                 systemOnDemandState = .pending
                 return
             }
-            if !systemOnDemandActive {
-                systemOnDemandState = .pending
+            if systemOnDemandActive {
+                if previous != configuration, let manager {
+                    enableSystemOnDemand(manager)
+                }
+                return
             }
+            systemOnDemandState = .pending
             armSystemOnDemandIfReady()
         } else {
+            onDemandArmGeneration &+= 1
             systemOnDemandState = .disabled
             suspendSystemOnDemand(clearEnvelope: true) {}
+        }
+    }
+
+    func armOnDemandWithProfile(
+        profile: Profile,
+        anyConnect: AnyConnectCredentials?,
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
+    ) {
+        guard onDemandConfiguration.isEffectiveOnDemandEnabled,
+              !systemOnDemandSuspendedForSetup else {
+            completion(.success(()))
+            return
+        }
+        guard !startOperationState.hasPendingOperation else {
+            completion(.success(()))
+            return
+        }
+        guard UserDefaults(suiteName: kAppGroupIdentifier) != nil else {
+            completion(.failure(NSError(domain: "XDial", code: -2,
+                userInfo: [NSLocalizedDescriptionKey: "App Group UserDefaults 不可用(\(kAppGroupIdentifier))"])))
+            return
+        }
+        let basePath = XDialIdentity.sharedWritableContainerURL(appGroup: kAppGroupIdentifier)?.path ?? ""
+        let profileJSON: String
+        let allowInsecure: Bool
+        let acceptancePlan: TunnelAcceptancePlan
+        do {
+            if let anyConnect {
+                allowInsecure = try selectedAnyConnectLine(
+                    in: profile,
+                    credentials: anyConnect
+                ).allowInsecure
+            } else {
+                allowInsecure = false
+            }
+            let data = try JSONEncoder().encode(profile)
+            guard let json = String(data: data, encoding: .utf8) else {
+                throw NSError(domain: "XDial", code: -3, userInfo: [NSLocalizedDescriptionKey: "profile JSON 编码失败(非 UTF8)"])
+            }
+            profileJSON = json
+            acceptancePlan = try TunnelAcceptancePlan.make(
+                profile: profile,
+                profileJSON: json,
+                anyConnect: anyConnect
+            )
+        } catch {
+            completion(.failure(error))
+            return
+        }
+
+        let seeded = BundledRuleSets.seedCache(for: profile, basePath: basePath)
+        if !seeded.isEmpty {
+            appLog("armOnDemand: seeded bundled rule sets \(seeded.joined(separator: ","))")
+        }
+
+        onDemandArmGeneration &+= 1
+        let generation = onDemandArmGeneration
+        let server = anyConnect?.server ?? ""
+        let scenarioID = profile.activeScenarioID
+        let scenarioName = profile.scenarios.first { $0.id == scenarioID }?.name ?? ""
+        let owner = UncheckedBox(value: self)
+        Self.configGenerationQueue.submit {
+            let outcome = Self.generateStartSession(
+                profileJSON: profileJSON,
+                server: server,
+                basePath: basePath,
+                scenarioID: scenarioID,
+                scenarioName: scenarioName
+            )
+            let outcomeBox = UncheckedBox(value: outcome)
+            Task { @MainActor in
+                let manager = owner.value
+                guard manager.onDemandArmGeneration == generation,
+                      manager.onDemandConfiguration.isEffectiveOnDemandEnabled,
+                      !manager.systemOnDemandSuspendedForSetup,
+                      !manager.startOperationState.hasPendingOperation else {
+                    completion(.success(()))
+                    return
+                }
+                switch outcomeBox.value {
+                case .failure(let error):
+                    completion(.failure(error))
+                case .success(let session):
+                    guard let planData = try? JSONEncoder().encode(acceptancePlan),
+                          let planJSON = String(data: planData, encoding: .utf8) else {
+                        completion(.failure(NSError(domain: "XDial", code: -5,
+                            userInfo: [NSLocalizedDescriptionKey: "连接验收计划编码失败"])))
+                        return
+                    }
+                    var parameters = [
+                        "acceptance_plan": planJSON,
+                        "allow_insecure": allowInsecure ? "true" : "false",
+                    ]
+                    if let anyConnect {
+                        parameters["server"] = anyConnect.server
+                        parameters["username"] = anyConnect.username
+                        parameters["password"] = anyConnect.password
+                    }
+                    parameters.merge(session.parameters) { current, _ in current }
+                    let envelope = OnDemandStartEnvelope(
+                        transport: anyConnect == nil ? "standalone" : "anyconnect",
+                        parameters: parameters,
+                        configJSON: session.configJSON
+                    )
+                    manager.activeAcceptancePlan = acceptancePlan
+                    manager.pendingOnDemandEnvelope = envelope
+                    let keychainStatus = OnDemandStartEnvelopeStore.save(envelope)
+                    guard keychainStatus == errSecSuccess else {
+                        let message = "无法安全保存系统级按需重连启动包"
+                        manager.systemOnDemandActive = false
+                        manager.systemOnDemandState = .failed(message)
+                        manager.recordTimeline("on_demand.failed", result: .failed, detail: "keychain=\(keychainStatus)")
+                        completion(.failure(NSError(domain: "XDial", code: Int(keychainStatus),
+                            userInfo: [NSLocalizedDescriptionKey: message])))
+                        return
+                    }
+                    if let existing = manager.manager {
+                        manager.enableSystemOnDemand(existing)
+                        completion(.success(()))
+                    } else {
+                        manager.ensureConfigured(serverAddress: anyConnect?.server ?? "XDial") { result in
+                            Task { @MainActor in
+                                guard manager.onDemandArmGeneration == generation,
+                                      manager.onDemandConfiguration.isEffectiveOnDemandEnabled,
+                                      !manager.systemOnDemandSuspendedForSetup else {
+                                    completion(.success(()))
+                                    return
+                                }
+                                switch result {
+                                case .failure(let error):
+                                    completion(.failure(error))
+                                case .success:
+                                    if let loaded = manager.manager {
+                                        manager.enableSystemOnDemand(loaded)
+                                    }
+                                    completion(.success(()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1554,10 +1720,55 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
     }
 
-    static func makeSystemOnDemandRules() -> [NEOnDemandRule] {
+    static func makeSystemOnDemandRules(
+        for configuration: OnDemandConfiguration = .defaultKeepAlive
+    ) -> [NEOnDemandRule] {
+        guard configuration.isEffectiveOnDemandEnabled else { return [] }
+        if configuration.keepAlive {
+            let connect = NEOnDemandRuleConnect()
+            connect.interfaceTypeMatch = .any
+            return [connect]
+        }
+        #if os(iOS)
+        var rules: [NEOnDemandRule] = []
+        if configuration.wifiEnabled {
+            let excluded = configuration.normalizedExcludedSSIDs
+            if !excluded.isEmpty {
+                let disconnectExcluded = NEOnDemandRuleDisconnect()
+                disconnectExcluded.interfaceTypeMatch = .wiFi
+                disconnectExcluded.ssidMatch = excluded
+                rules.append(disconnectExcluded)
+            }
+            let connectWiFi = NEOnDemandRuleConnect()
+            connectWiFi.interfaceTypeMatch = .wiFi
+            rules.append(connectWiFi)
+        } else {
+            let included = configuration.normalizedIncludedSSIDs
+            if !included.isEmpty {
+                let connectIncluded = NEOnDemandRuleConnect()
+                connectIncluded.interfaceTypeMatch = .wiFi
+                connectIncluded.ssidMatch = included
+                rules.append(connectIncluded)
+            }
+            let disconnectWiFi = NEOnDemandRuleDisconnect()
+            disconnectWiFi.interfaceTypeMatch = .wiFi
+            rules.append(disconnectWiFi)
+        }
+        if configuration.cellularEnabled {
+            let connectCellular = NEOnDemandRuleConnect()
+            connectCellular.interfaceTypeMatch = .cellular
+            rules.append(connectCellular)
+        } else {
+            let disconnectCellular = NEOnDemandRuleDisconnect()
+            disconnectCellular.interfaceTypeMatch = .cellular
+            rules.append(disconnectCellular)
+        }
+        return rules
+        #else
         let connect = NEOnDemandRuleConnect()
         connect.interfaceTypeMatch = .any
         return [connect]
+        #endif
     }
 
     @discardableResult
@@ -1635,7 +1846,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         guard SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: systemOnDemandRequested,
             tunnelReady: tunnelReady,
-            hasStartEnvelope: envelope?.isValid == true
+            hasStartEnvelope: envelope?.isValid == true,
+            allowDisconnectedArm: onDemandConfiguration.usesNetworkRules
         ), let envelope else {
             return
         }
@@ -1659,7 +1871,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         let saveID = UUID()
         onDemandSaveID = saveID
         recordTimeline("on_demand.enabling")
-        manager.onDemandRules = Self.makeSystemOnDemandRules()
+        manager.onDemandRules = Self.makeSystemOnDemandRules(for: onDemandConfiguration)
         manager.isOnDemandEnabled = true
         manager.saveToPreferences { [weak self] error in
             let box = UncheckedBox(value: error)
@@ -1779,7 +1991,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         mgr.isEnabled = true
         // 手动启动期间先暂停系统接管，避免保存配置与携带一次性 options 的
         // startVPNTunnel 之间被系统抢先冷启动。
-        mgr.onDemandRules = Self.makeSystemOnDemandRules()
+        mgr.onDemandRules = Self.makeSystemOnDemandRules(for: onDemandConfiguration)
         mgr.isOnDemandEnabled = false
         systemOnDemandActive = false
         systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
@@ -2841,6 +3053,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                       origin: ConnectionTimeline.StartOrigin,
                       completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let operationID = beginStartOperation(completion: completion)
+        onDemandArmGeneration &+= 1
         #if os(iOS)
         if origin != .autoRetry {
             discardReconnectNotice()
@@ -3457,6 +3670,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
     /// 停止系统级隧道。manager/connection 不可用时静默返回(语义等价「本来就没在跑」)。
     func stopTunnel() {
+        onDemandArmGeneration &+= 1
         let cancelledCompletion = startOperationState.cancel()
         activeStartAttemptID = nil
         startWatchdogTask?.cancel()

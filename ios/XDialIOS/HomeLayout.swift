@@ -153,8 +153,8 @@ enum MobileDeviceCopy {
     static func connectionFooter(isChinese: Bool, isPad: Bool) -> String {
         let os = systemName(isPad: isPad)
         return isChinese
-            ? "打开 XDial 时连接一次；手动断开后，切到后台再回来不会重新连接。开启「换网络后自动连回」后，首次连接遇到断网或超时，\(os) 也会在网络恢复时按需重连。手动断开会取消。"
-            : "XDial connects once when it opens; after a manual disconnect, returning to it does not reconnect. With network-change reconnect enabled, \(os) also retries on demand after an initial network failure. Disconnect manually to cancel."
+            ? "打开 XDial 时连接一次；手动断开后，切到后台再回来不会重新连接。可在「按需连接」中设置保持运行，或按 Wi-Fi、蜂窝网络和排除的 SSID 由 \(os) 自动开启或关闭 VPN。手动断开会取消本次系统接管。"
+            : "XDial connects once when it opens; after a manual disconnect, returning to it does not reconnect. Configure On-Demand to keep running or let \(os) automatically turn the VPN on or off by Wi-Fi, Cellular, and SSID rules. Disconnect manually to cancel."
     }
 
     static func removeSystemProfileMessage(isChinese: Bool, isPad: Bool) -> String {

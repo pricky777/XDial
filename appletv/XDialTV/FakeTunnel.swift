@@ -309,6 +309,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
         $systemOnDemandState.eraseToAnyPublisher()
     }
     private var systemOnDemandRequested = false
+    private var onDemandConfiguration: OnDemandConfiguration = .defaultKeepAlive
     private var systemOnDemandSuspendedForSetup = false
 
     /// 被驱动的引擎。weak：存活锚点在 engine.retainedManager（engine 强持有 manager），
@@ -334,6 +335,21 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     }
 
     func setSystemOnDemandEnabled(_ enabled: Bool) {
+        var next = onDemandConfiguration
+        if enabled {
+            if !next.isEffectiveOnDemandEnabled {
+                next.keepAlive = true
+            }
+        } else {
+            next.keepAlive = false
+            next.onDemandEnabled = false
+        }
+        setSystemOnDemandConfiguration(next)
+    }
+
+    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration) {
+        onDemandConfiguration = configuration
+        let enabled = configuration.isEffectiveOnDemandEnabled
         systemOnDemandRequested = enabled
         if !enabled {
             systemOnDemandActive = false
@@ -341,6 +357,21 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
         } else if !systemOnDemandActive {
             systemOnDemandState = .pending
         }
+    }
+
+    func armOnDemandWithProfile(
+        profile: Profile,
+        anyConnect: AnyConnectCredentials?,
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
+    ) {
+        guard onDemandConfiguration.isEffectiveOnDemandEnabled,
+              !systemOnDemandSuspendedForSetup else {
+            completion(.success(()))
+            return
+        }
+        systemOnDemandActive = true
+        systemOnDemandState = .active
+        completion(.success(()))
     }
 
     func setSystemOnDemandSuspendedForSetup(

@@ -262,6 +262,14 @@ protocol TunnelManaging: AnyObject {
                       completion: @escaping @Sendable (Result<Void, Error>) -> Void)
     /// 保存用户的系统级重连意图。手动启动提交成功且安全启动包可用后由系统接管。
     func setSystemOnDemandEnabled(_ enabled: Bool)
+    /// 保存完整的系统级按需连接配置（保持运行 / 按网络类型与 SSID 自动启停）。
+    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration)
+    /// 未连接状态下为规则型按需连接准备启动包并向系统注册按需规则（例如在排除的 Wi-Fi 下开启按需）。
+    func armOnDemandWithProfile(
+        profile: Profile,
+        anyConnect: AnyConnectCredentials?,
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
+    )
     func setAppAutoReconnectEnabled(_ enabled: Bool)
     #if os(iOS)
     func foregroundReconnectScheduled()
@@ -340,6 +348,16 @@ extension TunnelManaging {
     func clearPendingAppUpdateRecovery() {}
 
     func setSystemOnDemandEnabled(_ enabled: Bool) {}
+    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration) {
+        setSystemOnDemandEnabled(configuration.isEffectiveOnDemandEnabled)
+    }
+    func armOnDemandWithProfile(
+        profile: Profile,
+        anyConnect: AnyConnectCredentials?,
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
+    ) {
+        completion(.success(()))
+    }
     func setAppAutoReconnectEnabled(_ enabled: Bool) {}
     #if os(iOS)
     func foregroundReconnectScheduled() {}
@@ -454,6 +472,8 @@ struct AppPersistenceContext {
     let autoReconnectKey: String
     let systemOnDemandKey: String
     let tailscaleSetupLineKey: String
+    /// 系统级按需连接的完整规则配置（JSON）。未写入时回退读取旧布尔键 `systemOnDemandKey`。
+    var onDemandConfigurationKey: String { "xdial.system-on-demand-config" }
     /// 已经应用到哪一版预置配置；用来在升级后给老配置补一次新内容。
     var seedRevisionKey: String { "xdial.preset-scenario-version" }
     /// 「打开 XDial 后自动连接」，默认关闭。
@@ -608,16 +628,73 @@ final class AppState: ObservableObject {
     static let platformConnectsAfterFirstCloudConfiguration = false
     #endif
 
+    private var isSyncingOnDemand = false
+
+    @Published var onDemandConfiguration: OnDemandConfiguration {
+        didSet {
+            guard !isSyncingOnDemand else { return }
+            let normalized = OnDemandConfiguration(
+                keepAlive: onDemandConfiguration.keepAlive,
+                onDemandEnabled: onDemandConfiguration.onDemandEnabled,
+                wifiEnabled: onDemandConfiguration.wifiEnabled,
+                excludedSSIDs: onDemandConfiguration.excludedSSIDs,
+                includedSSIDs: onDemandConfiguration.includedSSIDs,
+                cellularEnabled: onDemandConfiguration.cellularEnabled
+            )
+            if normalized != onDemandConfiguration {
+                isSyncingOnDemand = true
+                onDemandConfiguration = normalized
+                isSyncingOnDemand = false
+            }
+            if let data = try? JSONEncoder().encode(onDemandConfiguration) {
+                persistence.defaults.set(data, forKey: persistence.onDemandConfigurationKey)
+            }
+            let effective = onDemandConfiguration.isEffectiveOnDemandEnabled
+            persistence.defaults.set(effective, forKey: persistence.systemOnDemandKey)
+            if systemOnDemandEnabled != effective {
+                isSyncingOnDemand = true
+                systemOnDemandEnabled = effective
+                isSyncingOnDemand = false
+            }
+            #if os(iOS)
+            if oldValue != onDemandConfiguration { cloudPreferencesDidChange() }
+            #endif
+            persistence.defaults.synchronize()
+            tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
+            if oldValue != onDemandConfiguration,
+               onDemandConfiguration.usesNetworkRules,
+               onDemandConfiguration.isEffectiveOnDemandEnabled {
+                armSystemOnDemandForStandbyIfPossible()
+            }
+        }
+    }
+
     @Published var systemOnDemandEnabled: Bool {
         didSet {
+            guard !isSyncingOnDemand else { return }
             persistence.defaults.set(systemOnDemandEnabled, forKey: persistence.systemOnDemandKey)
+            var next = onDemandConfiguration
+            if systemOnDemandEnabled {
+                if !next.isEffectiveOnDemandEnabled {
+                    next.keepAlive = true
+                }
+            } else {
+                next.keepAlive = false
+                next.onDemandEnabled = false
+            }
+            isSyncingOnDemand = true
+            onDemandConfiguration = next
+            isSyncingOnDemand = false
+            if let data = try? JSONEncoder().encode(onDemandConfiguration) {
+                persistence.defaults.set(data, forKey: persistence.onDemandConfigurationKey)
+            }
             #if os(iOS)
             if oldValue != systemOnDemandEnabled { cloudPreferencesDidChange() }
             #endif
             // 该开关决定系统在主 App 不运行时是否接管连接。切换后可能马上被系统
             // 挂起或终止，必须在调用系统配置前把用户意图同步落盘。
             persistence.defaults.synchronize()
-            tunnelManager?.setSystemOnDemandEnabled(systemOnDemandEnabled)
+            tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
         }
     }
     @Published private(set) var systemOnDemandState: SystemOnDemandState = .disabled
@@ -1245,10 +1322,21 @@ final class AppState: ObservableObject {
         }
     }
 
-    var waitingForNetwork: Bool { engine.status == "disconnected" && systemOnDemandState == .active }
+    var waitingForNetwork: Bool {
+        engine.status == "disconnected"
+            && systemOnDemandState == .active
+            && !onDemandConfiguration.usesNetworkRules
+    }
+
+    var onDemandStandby: Bool {
+        engine.status == "disconnected"
+            && systemOnDemandState == .active
+            && onDemandConfiguration.usesNetworkRules
+    }
 
     var statusText: String {
         if waitingForNetwork { return tr("等待网络恢复…", "Waiting for Network…") }
+        if onDemandStandby { return tr("按需待命", "On-Demand Standby") }
         if tailscaleSetupLineID != nil {
             let name = profile.lines.first(where: { $0.id == tailscaleSetupLineID })?.name
                 ?? "Tailscale"
@@ -1315,9 +1403,18 @@ final class AppState: ObservableObject {
             persistence.defaults.integer(forKey: persistence.dataUseNoticeKey) >= Self.dataUseNoticeVersion
         self.connectOnOpenEnabled = connectOnOpen
         self.openConnectPending = connectOnOpen
-        self.systemOnDemandEnabled = persistence.defaults.object(
-            forKey: persistence.systemOnDemandKey
-        ) as? Bool ?? true
+        let initialOnDemandConfig: OnDemandConfiguration
+        if let rawConfig = persistence.defaults.data(forKey: persistence.onDemandConfigurationKey),
+           let decoded = try? JSONDecoder().decode(OnDemandConfiguration.self, from: rawConfig) {
+            initialOnDemandConfig = decoded
+        } else {
+            let legacyEnabled = persistence.defaults.object(
+                forKey: persistence.systemOnDemandKey
+            ) as? Bool ?? true
+            initialOnDemandConfig = OnDemandConfiguration(keepAlive: legacyEnabled)
+        }
+        self.onDemandConfiguration = initialOnDemandConfig
+        self.systemOnDemandEnabled = initialOnDemandConfig.isEffectiveOnDemandEnabled
         self.systemOnDemandState = tunnelManager?.systemOnDemandState
             ?? (systemOnDemandEnabled ? .failed("系统连接管理层不可用") : .disabled)
         onDemandStateSub = tunnelManager?.systemOnDemandStatePublisher
@@ -1334,7 +1431,7 @@ final class AppState: ObservableObject {
             persistence.defaults.synchronize()
         }
         tunnelManager?.setAppAutoReconnectEnabled(autoReconnectEnabled)
-        tunnelManager?.setSystemOnDemandEnabled(systemOnDemandEnabled)
+        tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
 
         observedEngineStatus = engine.status
         engineSub = engine.objectWillChange.sink { [weak self] _ in
@@ -1548,7 +1645,7 @@ final class AppState: ObservableObject {
         return true
     }
 
-    func connect(origin: ConnectionTimeline.StartOrigin = .user) {
+    func connect(origin: ConnectionTimeline.StartOrigin = .user, allowSystemOnDemand: Bool = true) {
         if origin != .launch && origin != .updateRecovery {
             cancelPendingLaunchConnection()
             tunnelManager?.clearPendingAppUpdateRecovery()
@@ -1566,10 +1663,33 @@ final class AppState: ObservableObject {
             autoReconnectTask = nil
         }
         disconnectRequested = false
-        performConnectionStart(origin: origin)
+        performConnectionStart(origin: origin, allowSystemOnDemand: allowSystemOnDemand)
     }
 
-    private func performConnectionStart(origin: ConnectionTimeline.StartOrigin) {
+    func armSystemOnDemandForStandbyIfPossible() {
+        guard onDemandConfiguration.usesNetworkRules,
+              onDemandConfiguration.isEffectiveOnDemandEnabled,
+              dataUseNoticeAccepted,
+              !hasActiveTunnel,
+              !isBusy,
+              canConnect,
+              let tunnelManager else { return }
+        guard save(), activeConfigurationIssues.isEmpty else { return }
+        let anyConnect = activeVPNCredentials()
+        tunnelManager.armOnDemandWithProfile(profile: profile, anyConnect: anyConnect) { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.helperInstalled = true
+                case .failure(let error):
+                    appLog("armOnDemandWithProfile failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func performConnectionStart(origin: ConnectionTimeline.StartOrigin, allowSystemOnDemand: Bool) {
         guard canConnect else { return }
         guard save() else { return }
         // persist() normalizes and upgrades the profile (including the visible
@@ -1589,7 +1709,7 @@ final class AppState: ObservableObject {
         tunnelManager.startTunnel(
             profile: profile,
             anyConnect: anyConnect,
-            allowSystemOnDemand: true,
+            allowSystemOnDemand: allowSystemOnDemand,
             origin: origin
         ) { [weak self] result in
             MainActor.assumeIsolated {

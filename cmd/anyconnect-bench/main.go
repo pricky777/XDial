@@ -110,7 +110,6 @@ func main() {
 			_ = box.Stop()
 			log.Fatalf("open diagnostics: %v", err)
 		}
-		defer diagnostics.Close()
 		ticker := time.NewTicker(*interval)
 		defer ticker.Stop()
 		ticks = ticker.C
@@ -128,6 +127,13 @@ func main() {
 			log.Println("disconnecting")
 			if err := box.Stop(); err != nil {
 				log.Printf("stop: %v", err)
+			}
+			if diagnostics != nil {
+				// The samples are the bench's output; a failed close can mean
+				// they never reached disk, so it must not pass silently.
+				if err := diagnostics.Close(); err != nil {
+					log.Fatalf("close diagnostics: %v", err)
+				}
 			}
 			return
 		}
@@ -198,7 +204,9 @@ func writeDiagnostics(file *os.File, box *libbox.Libbox) {
 		log.Printf("encode diagnostics: %v", err)
 		return
 	}
-	_, _ = file.Write(append(data, '\n'))
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		log.Printf("write diagnostics: %v", err)
+	}
 }
 
 func benchConfig(socksPort int) (string, error) {

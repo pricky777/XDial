@@ -23,14 +23,14 @@ func SetInboundTCPAudit(enabled bool) {
 // gateway; refills are segments that start before it (retransmissions, or
 // reordering that closes an earlier hole).
 type InboundTCPAuditStats struct {
-	Segments      uint64 `json:"segments"`
-	PayloadBytes  uint64 `json:"payload_bytes"`
-	Holes         uint64 `json:"holes"`
-	HoleBytes     uint64 `json:"hole_bytes"`
-	Refills       uint64 `json:"refills"`
-	RefillBytes   uint64 `json:"refill_bytes"`
-	TrackedFlows  uint64 `json:"tracked_flows"`
-	FlowTableFull uint64 `json:"flow_table_resets"`
+	Segments        uint64 `json:"segments"`
+	PayloadBytes    uint64 `json:"payload_bytes"`
+	Holes           uint64 `json:"holes"`
+	HoleBytes       uint64 `json:"hole_bytes"`
+	Refills         uint64 `json:"refills"`
+	RefillBytes     uint64 `json:"refill_bytes"`
+	TrackedFlows    uint64 `json:"tracked_flows"`
+	FlowTableResets uint64 `json:"flow_table_resets"`
 }
 
 const maxInboundAuditFlows = 4096
@@ -45,14 +45,14 @@ type inboundFlowKey struct {
 type inboundTCPAudit struct {
 	next map[inboundFlowKey]uint32
 
-	segments      atomic.Uint64
-	payloadBytes  atomic.Uint64
-	holes         atomic.Uint64
-	holeBytes     atomic.Uint64
-	refills       atomic.Uint64
-	refillBytes   atomic.Uint64
-	trackedFlows  atomic.Uint64
-	flowTableFull atomic.Uint64
+	segments        atomic.Uint64
+	payloadBytes    atomic.Uint64
+	holes           atomic.Uint64
+	holeBytes       atomic.Uint64
+	refills         atomic.Uint64
+	refillBytes     atomic.Uint64
+	trackedFlows    atomic.Uint64
+	flowTableResets atomic.Uint64
 }
 
 func newInboundTCPAudit() *inboundTCPAudit {
@@ -127,7 +127,7 @@ func (a *inboundTCPAudit) remember(key inboundFlowKey, next uint32) {
 	if _, ok := a.next[key]; !ok {
 		if len(a.next) >= maxInboundAuditFlows {
 			clear(a.next)
-			a.flowTableFull.Add(1)
+			a.flowTableResets.Add(1)
 		}
 		a.trackedFlows.Add(1)
 	}
@@ -139,13 +139,13 @@ func (a *inboundTCPAudit) stats() *InboundTCPAuditStats {
 		return nil
 	}
 	return &InboundTCPAuditStats{
-		Segments:      a.segments.Load(),
-		PayloadBytes:  a.payloadBytes.Load(),
-		Holes:         a.holes.Load(),
-		HoleBytes:     a.holeBytes.Load(),
-		Refills:       a.refills.Load(),
-		RefillBytes:   a.refillBytes.Load(),
-		TrackedFlows:  a.trackedFlows.Load(),
-		FlowTableFull: a.flowTableFull.Load(),
+		Segments:        a.segments.Load(),
+		PayloadBytes:    a.payloadBytes.Load(),
+		Holes:           a.holes.Load(),
+		HoleBytes:       a.holeBytes.Load(),
+		Refills:         a.refills.Load(),
+		RefillBytes:     a.refillBytes.Load(),
+		TrackedFlows:    a.trackedFlows.Load(),
+		FlowTableResets: a.flowTableResets.Load(),
 	}
 }

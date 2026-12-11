@@ -9,6 +9,35 @@ if (!(requestedCode ==~ /[1-9][0-9]*/) || requestedCode.toBigInteger() > 2100000
 if (!(requestedName ==~ /[0-9]+\.[0-9]+\.[0-9]+(?:[-+.][A-Za-z0-9.-]+)?/)) {
  throw new GradleException('Invalid Android version name')
 }
+// Company preset: the same Seed.json (xdial-mobile-seed) that iPhone, Mac and
+// Apple TV packages embed. Enterprise builds point XDIAL_PRIVATE_CONFIG_DIR at
+// the private directory; otherwise only the git-ignored ios/PrivateConfig is
+// read. Without a seed the app starts from an empty configuration.
+def privateConfigDir = providers.environmentVariable('XDIAL_PRIVATE_CONFIG_DIR')
+ .orElse(providers.environmentVariable('XDIAL_IOS_PRIVATE_CONFIG_DIR'))
+ .getOrNull()
+if (privateConfigDir != null && !privateConfigDir.isEmpty() && !new File(privateConfigDir).isDirectory()) {
+ throw new GradleException("XDIAL_PRIVATE_CONFIG_DIR not found: ${privateConfigDir}")
+}
+def seedFile = (privateConfigDir ? new File(privateConfigDir) : rootProject.file('../ios/PrivateConfig')).toPath().resolve('Seed.json').toFile()
+
+abstract class EmbedPrivateSeed extends DefaultTask {
+ @InputFiles @PathSensitive(PathSensitivity.NONE) abstract ConfigurableFileCollection getSeed()
+ @OutputDirectory abstract DirectoryProperty getOutputDir()
+ @TaskAction void embed() {
+  def out = outputDir.get().asFile
+  out.deleteDir()
+  def files = seed.files.findAll { it.isFile() }
+  if (files.isEmpty()) { out.mkdirs(); return }
+  def target = new File(out, 'PrivateConfig')
+  target.mkdirs()
+  new File(target, 'Seed.json').bytes = files.first().bytes
+ }
+}
+def embedPrivateSeed = tasks.register('embedPrivateSeed', EmbedPrivateSeed) {
+ seed.from(seedFile)
+}
+
 android {
  namespace 'com.xd.xdial.android'
  compileSdk 36
@@ -31,5 +60,10 @@ android {
  // Release stays unsigned in Gradle. The packaging tool signs a copy and
  // verifies its pinned certificate; passwords never enter Gradle's daemon.
  buildTypes { debug { applicationIdSuffix '.debug'; versionNameSuffix '-dev' } }
+}
+androidComponents {
+ onVariants(selector().all()) { variant ->
+  variant.sources.assets?.addGeneratedSourceDirectory(embedPrivateSeed) { it.outputDir }
+ }
 }
 dependencies { implementation files('../../build/android/Libbox.aar') }

@@ -1,0 +1,89 @@
+<resources>
+ <string name="hh_connect">"连接"</string>
+ <string name="hh_no_exit">"还没有设置出口"</string>
+ <string name="hh_all_direct">"全部直连，不经过 VPN"</string>
+ <string name="hh_all_via">"全部流量走%1$s"</string>
+ <string name="hh_list_sep">"、"</string>
+ <string name="hh_clause_sep">"，"</string>
+ <string name="hh_count">"%1$s等 %2$d 项"</string>
+ <string name="hh_direct">"%1$s直连"</string>
+ <string name="hh_via">"%1$s走%2$s"</string>
+ <string name="hh_other_direct">"其余直连"</string>
+ <string name="hh_other_via">"其余走%1$s"</string>
+ <string name="hh_signed_out">"未登录"</string>
+ <string name="hh_card">"%1$s，%2$s"</string>
+ <string name="hh_rate">"↓  %1$s      ↑  %2$s"</string>
+ <string name="hh_speed">"%1$.1f %2$s"</string>
+ <string name="hh_privacy">"数据使用说明"</string>
+ <string name="notice_intro">"XDial 在这台设备上建立 VPN，按你的场景把每个连接送到直连，或者你配置的线路（代理服务器、AnyConnect、Tailscale）。使用前请了解它会访问哪些服务、哪些数据只留在设备上。"</string>
+ <string-array name="notice_client">
+  <item>"XDial 客户端不收集你的数据"</item>
+  <item>"XDial 客户端里没有广告、分析、崩溃收集或追踪 SDK，也不会把你的使用情况、浏览内容或访问记录发给 XDial 的开发者。"</item>
+ </string-array>
+ <string-array name="notice_traffic">
+  <item>"流量去向"</item>
+  <item>"网络流量按你的配置直接发往目标网站，或发往所选线路的服务器。"</item>
+  <item>"使用公司 VPN 线路时，需要你自己的公司账号，App 里不内置任何员工账号或密码。连接后，由公司的 VPN 网关负责认证，并转发经它的流量；网关会记录什么、保留多久、谁能查看，以公司的规定为准，不在本说明的范围内。"</item>
+  <item>"其他线路的服务器由你或你的服务提供方运营，如何处理数据以他们的政策为准。"</item>
+  <item>"iOS：连接 AnyConnect 线路时，按该协议向你的 VPN 服务器发送设备名、网卡地址和由它们生成的设备标识；使用 Tailscale 线路时，设备名会发给 Tailscale 的服务器。"</item>
+  <item>"Android：连接 AnyConnect 时，VPN 网关接收用于认证的账号信息。握手还包含设备类型，以及系统可提供的设备名、平台版本、设备标识和网卡地址。使用 Tailscale 时，配置的设备名会发送给 Tailscale 控制服务，用于登记这台设备。"</item>
+ </string-array>
+ <string-array name="notice_services">
+  <item>"自动访问的公共服务"</item>
+  <item>"iOS：域名解析：连接期间，这台设备的域名查询以未加密方式发往 Cloudflare 公共 DNS（1.1.1.1）；使用 AnyConnect 线路时改发给该 VPN 提供的 DNS，Tailscale 内的名称由 Tailscale 解析。"</item>
+  <item>"iOS：连通性检测：每次连接时访问 Cloudflare（1.0.0.1、1.1.1.1）和 www.apple.com 的测试地址，第一处没有回应时再试阿里公共 DNS（223.5.5.5）；连接期间每隔几分钟经代理节点访问 www.gstatic.com，测出可用和最快的节点。"</item>
+  <item>"iOS：出口地址：每次连接时，经各条线路访问 checkip.amazonaws.com 和 Cloudflare，查出这条线路对外的 IP 地址，显示在 App 和诊断信息里。"</item>
+  <item>"规则和在线配置：配置引用的规则文件（例如托管在 GitHub 上的地区规则）在缺少缓存时下载；在线配置来源的地址只在你添加或刷新来源时访问。这些地址由你或你的服务提供方给出，地址里带的令牌、账号或密码会随请求发给该地址的服务方。"</item>
+  <item>"出口地区：按地区自动选场景时，向 Apple（gspe1-ssl.ls.apple.com）和 Cloudflare 查询当前网络出口所在的国家或地区，只用来选场景。"</item>
+  <item>"这些服务都会看到你的 IP 地址。发给 DNS 和各项检测、查询服务的请求不含你的账号、密码或配置内容。"</item>
+  <item>"Android：域名解析：公共 DNS 可使用 Cloudflare（1.1.1.1，未加密的 UDP 查询）。实际使用的解析服务取决于线路和路由配置。"</item>
+  <item>"Android：线路检测可访问 www.gstatic.com；出口 IP 查询可访问 checkip.amazonaws.com 或 Cloudflare。"</item>
+  <item>"Android：手动运行「验证 DNS 与 HTTPS」时，应用会通过 VPN 发送测试域名 xdial.invalid 的 DNS 查询，并向 www.apple.com 请求测试页面，不会发送你的浏览记录。"</item>
+ </string-array>
+ <string-array name="notice_storage">
+  <item>"数据存储与同步"</item>
+  <item>"iOS：iCloud 同步默认开启。确认本说明后，配置、已保存的 Wi-Fi 匹配规则、偏好、VPN 密码和订阅地址会同步到你的私人 iCloud，供同一 Apple 账号的设备使用。你可以在继续前或之后的设置中关闭同步。"</item>
+  <item>"iOS：Wi-Fi 名称仅在本机匹配。若启用地点场景，连接 VPN 时会在后台比对已保存地点。若启用后台网速，XDial 会使用后台定位来持续采样网速。坐标仅用于本机匹配，不随配置导出。"</item>
+  <item>"连接记录和诊断信息（含出口 IP 地址）保存在本机，只有你主动导出或分享时才会离开设备。"</item>
+  <item>"Android：本版本不使用 iCloud。保存的公司账号和密码在本机加密存储。"</item>
+  <item>"Android：按 Wi-Fi 选择场景时，会在本机匹配网络名称；读取名称需要位置权限。也可以手动选择场景。"</item>
+  <item>"Android：查看摘要不会发起网络检测或上传数据。只有点按「复制摘要」才会写入系统剪贴板。"</item>
+ </string-array>
+ <string-array name="notice_server">
+  <item>"我的云主机（只在你使用时）"</item>
+  <item>"只有你使用「我的云主机」时，XDial 才会用你填写的账号经 SSH 登录你的服务器；密码和私钥只在这次设置的内存里使用，不保存，也不写进日志。你确认改动后，服务器会从 sing-box 官方软件源（deb.sagernet.org）下载并安装 sing-box（如果还没有），并新建一个独立的代理服务。"</item>
+  <item>"部署后的测试经这台服务器发出三项 HTTPS 请求：访问 www.gstatic.com 检查能否连通（几十字节）；访问 Cloudflare 的 1.1.1.1 查询出口 IP（不到 1 KB）；从 speed.cloudflare.com 下载测速（最多约 10 MB、最长 12 秒）。每次「重新测试」都会再做一遍。"</item>
+  <item>"这些服务看到的是你服务器的 IP 地址、请求时间和所访问的地址；请求里没有你的 SSH 账号、密码或线路密钥。测速会同时用掉服务器和这台设备的流量。"</item>
+ </string-array>
+ <string-array name="notice_alerts">
+  <item>"快捷指令、控制中心和通知"</item>
+  <item>"iOS：它们只能连接、断开、切换场景，显示连接状态和场景名，不读取你的流量；通知默认关闭，在本机产生。"</item>
+  <item>"Android：VPN 运行时会显示服务通知。意外断线和场景切换提醒由本机生成，可在设置中分别开关。"</item>
+ </string-array>
+ <string name="hh_done">"完成"</string>
+ <string name="hh_setup">"正在设置账号"</string>
+ <string name="hh_started">"已启动"</string>
+ <string name="hh_stopped">"未启动"</string>
+ <string name="hh_report">"XDial Android 诊断摘要\n应用构建号：%1$s\nAndroid API：%2$d\n连接服务：%3$s\n\n本次运行最近的连接事件\n%4$s"</string>
+ <string name="hh_diagnostics">"诊断信息"</string>
+ <string name="hh_note">"%1$s\n\n这是打开时的本机状态，不代表网络可达。摘要不含账号、网络地址、配置内容或日志。"</string>
+ <string name="hh_copy">"复制摘要"</string>
+ <string name="hh_clip">"XDial 诊断摘要"</string>
+ <string name="hh_unknown">"未知"</string>
+ <string name="hh_vpn_settings">"系统 VPN 管理"</string>
+ <string name="hh_vpn_help">"无法直接打开 VPN 管理页面。请手动打开系统设置，搜索“VPN”，再选择 XDial。"</string>
+ <string name="hh_ok">"知道了"</string>
+ <string name="hh_network">"系统网络不可用"</string>
+ <string name="hh_network_help">"请确认当前网络可以上网，再重新连接。"</string>
+ <string name="hh_vpn">"系统 VPN 不可用"</string>
+ <string name="hh_vpn_advice">"请检查其他 VPN 是否已断开，并在重新连接时允许 VPN 请求。"</string>
+ <string name="hh_profile">"连接配置未就绪"</string>
+ <string name="hh_profile_help">"请检查当前配置来源和所选场景，再重新连接。"</string>
+ <string name="hh_exit">"出口未就绪"</string>
+ <string name="hh_exit_help">"请检查所选线路及出口节点是否可用，再重新连接。"</string>
+ <string name="hh_scene">"场景切换未完成"</string>
+ <string name="hh_scene_help">"请确认当前场景和线路设置，再重新连接。"</string>
+ <string name="hh_session">"连接未能建立"</string>
+ <string name="hh_session_help">"请重新连接；如果仍然失败，请检查当前场景的线路设置。"</string>
+ <string name="hh_problem">"%1$s\n%2$s"</string>
+</resources>

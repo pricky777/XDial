@@ -1,0 +1,89 @@
+<resources>
+ <string name="hh_connect">"Connect"</string>
+ <string name="hh_no_exit">"No route is set"</string>
+ <string name="hh_all_direct">"All traffic goes direct, no VPN"</string>
+ <string name="hh_all_via">"All traffic via %1$s"</string>
+ <string name="hh_list_sep">", "</string>
+ <string name="hh_clause_sep">", "</string>
+ <string name="hh_count">"%1$s and %2$d more"</string>
+ <string name="hh_direct">"%1$s direct"</string>
+ <string name="hh_via">"%1$s via %2$s"</string>
+ <string name="hh_other_direct">"everything else direct"</string>
+ <string name="hh_other_via">"everything else via %1$s"</string>
+ <string name="hh_signed_out">"Not signed in"</string>
+ <string name="hh_card">"%1$s, %2$s"</string>
+ <string name="hh_rate">"↓  %1$s      ↑  %2$s"</string>
+ <string name="hh_speed">"%1$.1f %2$s"</string>
+ <string name="hh_privacy">"How XDial Uses Data"</string>
+ <string name="notice_intro">"XDial sets up a VPN on this device and sends each connection either directly or through a line you configure (a proxy server, AnyConnect or Tailscale), according to your scenarios. Before you start, here is what it contacts and what stays on the device."</string>
+ <string-array name="notice_client">
+  <item>"The XDial client does not collect your data"</item>
+  <item>"The XDial client contains no advertising, analytics, crash-reporting or tracking SDK, and does not send your usage, browsing or visit history to XDial's developers."</item>
+ </string-array>
+ <string-array name="notice_traffic">
+  <item>"Where your traffic goes"</item>
+  <item>"Traffic goes straight to its destination or to the server of the line you use, according to your configuration."</item>
+  <item>"A company VPN line needs your own company account; the app ships with no employee account or password. Once connected, the company's VPN gateway authenticates you and forwards the traffic sent through it; what the gateway records, for how long and who can see it are governed by your company's policies and are outside this notice."</item>
+  <item>"Servers of other lines are run by you or your provider, whose own policies govern how they handle data."</item>
+  <item>"iOS: With an AnyConnect line, XDial sends your VPN server the device name, network interface address and a device identifier derived from them, as that protocol requires; with a Tailscale line, the device name is sent to Tailscale's servers."</item>
+  <item>"Android: When you connect with AnyConnect, the VPN gateway receives your sign-in information. The handshake also includes the device type and, when available, the device name, platform version, device identifier and network interface address. With Tailscale, the configured device name is sent to its control service to register this device."</item>
+ </string-array>
+ <string-array name="notice_services">
+  <item>"Public services XDial contacts"</item>
+  <item>"iOS: Name resolution: while connected, this device's DNS queries are sent unencrypted to Cloudflare public DNS (1.1.1.1); with an AnyConnect line they go to the DNS that VPN provides, and Tailscale names are resolved by Tailscale."</item>
+  <item>"iOS: Connectivity checks: on each connection XDial requests test addresses at Cloudflare (1.0.0.1, 1.1.1.1) and www.apple.com, and tries Alibaba public DNS (223.5.5.5) if the first one does not answer; while connected it requests www.gstatic.com through proxy nodes every few minutes to find working and fast nodes."</item>
+  <item>"iOS: Exit address: on each connection XDial asks checkip.amazonaws.com and Cloudflare, through each line, for that line's public IP address, which it shows in the app and in diagnostics."</item>
+  <item>"Rules and online configuration: rule files your configuration refers to (for example region rules hosted on GitHub) are downloaded when no cached copy exists; online configuration source addresses are fetched only when you add or refresh a source. These addresses come from you or your provider; any token, account or password in an address is sent to the service at that address."</item>
+  <item>"Exit region: when scenarios are chosen by region, XDial asks Apple (gspe1-ssl.ls.apple.com) and Cloudflare which country or region the current network exits in, only to pick the scenario."</item>
+  <item>"All of these services see your IP address. Requests to the DNS and the check and lookup services carry no account, password or configuration content."</item>
+  <item>"Android: Name resolution: public DNS can use Cloudflare (1.1.1.1, unencrypted UDP queries). The resolver used depends on the line and routing configuration."</item>
+  <item>"Android: Line checks can contact www.gstatic.com. Exit IP checks can contact checkip.amazonaws.com or Cloudflare."</item>
+  <item>"Android: When you manually check DNS and HTTPS, the app sends a DNS query for xdial.invalid through the VPN and requests a test page from www.apple.com. It does not send your browsing history."</item>
+ </string-array>
+ <string-array name="notice_storage">
+  <item>"Storage and sync"</item>
+  <item>"iOS: iCloud Sync is on by default. After you confirm this notice, XDial syncs configuration, saved Wi-Fi matching rules, preferences, VPN passwords and subscription URLs to your private iCloud for devices using the same Apple Account. You can turn sync off before continuing or later in Settings."</item>
+  <item>"iOS: Wi-Fi names are matched on device. If you enable location scenarios, XDial checks saved places in the background while connected. If you enable background speed updates, XDial uses background location to keep sampling network speeds. Coordinates are matched locally and excluded from configuration exports."</item>
+  <item>"Connection history and diagnostics (including exit IP addresses) stay on the device and leave it only when you export or share them."</item>
+  <item>"Android: This version does not use iCloud. Saved company credentials are encrypted on this device."</item>
+  <item>"Android: Wi-Fi names are matched on this device to select a scene. Reading a Wi-Fi name requires location permission. You can also select a scene manually."</item>
+  <item>"Android: Viewing the summary does not run network checks or upload data. Only tapping Copy summary writes it to the system clipboard."</item>
+ </string-array>
+ <string-array name="notice_server">
+  <item>"My Server (only when you use it)"</item>
+  <item>"Only when you use My Server does XDial sign in to your server over SSH with the account you enter; the password and key are used in memory for that setup only and are never saved or logged. After you confirm the changes, the server downloads and installs sing-box from its official repository (deb.sagernet.org) if needed, and adds a separate proxy service."</item>
+  <item>"After setup, the test makes three HTTPS requests through the server: www.gstatic.com to check that it works (a few dozen bytes), Cloudflare's 1.1.1.1 to look up the exit IP (under 1 KB), and a download from speed.cloudflare.com to measure speed (up to about 10 MB, at most 12 seconds). Each Test Again repeats them."</item>
+  <item>"These services see your server's IP address, the time and the address requested; the requests carry no SSH account, password or line key. The speed test uses data on both the server and this device."</item>
+ </string-array>
+ <string-array name="notice_alerts">
+  <item>"Shortcuts, Control Center and notifications"</item>
+  <item>"iOS: They can only connect, disconnect, switch scenarios and show the connection status and scenario name; they do not read your traffic. Notifications are off by default and created on the device."</item>
+  <item>"Android: Android shows a service notification while the VPN runs. Unexpected disconnect and scenario change alerts are generated locally and can be enabled separately in Settings."</item>
+ </string-array>
+ <string name="hh_done">"Done"</string>
+ <string name="hh_setup">"Setting up account"</string>
+ <string name="hh_started">"Started"</string>
+ <string name="hh_stopped">"Not started"</string>
+ <string name="hh_report">"XDial Android diagnostic summary\nApp build: %1$s\nAndroid API: %2$d\nConnection service: %3$s\n\nRecent connection events this session\n%4$s"</string>
+ <string name="hh_diagnostics">"Diagnostics"</string>
+ <string name="hh_note">"%1$s\n\nThis snapshot shows local state when opened, not network reachability. It contains no accounts, network addresses, profile contents, or logs."</string>
+ <string name="hh_copy">"Copy summary"</string>
+ <string name="hh_clip">"XDial diagnostic summary"</string>
+ <string name="hh_unknown">"Unknown"</string>
+ <string name="hh_vpn_settings">"System VPN settings"</string>
+ <string name="hh_vpn_help">"Open system settings, search for VPN, then select XDial. VPN settings could not be opened directly."</string>
+ <string name="hh_ok">"OK"</string>
+ <string name="hh_network">"System network unavailable"</string>
+ <string name="hh_network_help">"Check that your device can access the internet, then reconnect."</string>
+ <string name="hh_vpn">"System VPN unavailable"</string>
+ <string name="hh_vpn_advice">"Disconnect any other VPN, then reconnect and allow the VPN request."</string>
+ <string name="hh_profile">"Connection profile not ready"</string>
+ <string name="hh_profile_help">"Check your profile source and selected scene, then reconnect."</string>
+ <string name="hh_exit">"Exit not ready"</string>
+ <string name="hh_exit_help">"Check that the selected line and exit node are available, then reconnect."</string>
+ <string name="hh_scene">"Scene switch incomplete"</string>
+ <string name="hh_scene_help">"Check the current scene and line settings, then reconnect."</string>
+ <string name="hh_session">"Could not connect"</string>
+ <string name="hh_session_help">"Reconnect. If that fails, check the line settings for the current scene."</string>
+ <string name="hh_problem">"%1$s\n%2$s"</string>
+</resources>

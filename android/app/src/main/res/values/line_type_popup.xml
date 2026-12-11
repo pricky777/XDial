@@ -1,0 +1,6 @@
+<resources>
+    <style name="LineTypePopup" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/line_type_popup_surface</item>
+        <item name="android:popupElevation">6dp</item>
+    </style>
+</resources>

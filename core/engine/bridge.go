@@ -75,6 +75,7 @@ type VPNBridge struct {
 	upBytes      atomic.Uint64
 	downPackets  atomic.Uint64
 	downBytes    atomic.Uint64
+	inboundAudit *inboundTCPAudit
 }
 
 type VPNBridgeStats struct {
@@ -102,6 +103,8 @@ type VPNBridgeTCPStats struct {
 	Timeouts         uint64 `json:"timeouts"`
 	SpuriousRecovery uint64 `json:"spurious_recovery"`
 	DroppedPackets   uint64 `json:"dropped_packets"`
+	// InboundAudit is present only when SetInboundTCPAudit enabled it.
+	InboundAudit *InboundTCPAuditStats `json:"inbound_audit,omitempty"`
 }
 
 func normalizeBridgeMTU(mtu int) uint32 {
@@ -151,10 +154,11 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 	})
 
 	return &VPNBridge{
-		s:         s,
-		ep:        ep,
-		addr:      addr,
-		releaseIn: sslconvpn.ReleasePayloadBuffer,
+		s:            s,
+		ep:           ep,
+		addr:         addr,
+		releaseIn:    sslconvpn.ReleasePayloadBuffer,
+		inboundAudit: newInboundTCPAudit(),
 	}, nil
 }
 
@@ -256,6 +260,7 @@ func (b *VPNBridge) vpnToStack(cSess *session.ConnSession) {
 			}
 			b.downPackets.Add(1)
 			b.downBytes.Add(uint64(len(pl.Data)))
+			b.inboundAudit.observe(pl.Data)
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 				Payload: buffer.MakeWithData(pl.Data),
 			})
@@ -327,6 +332,7 @@ func (b *VPNBridge) tcpStats() VPNBridgeTCPStats {
 		Timeouts:         tcpStats.Timeouts.Value(),
 		SpuriousRecovery: tcpStats.SpuriousRecovery.Value(),
 		DroppedPackets:   stats.DroppedPackets.Value(),
+		InboundAudit:     b.inboundAudit.stats(),
 	}
 }
 

@@ -30,6 +30,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/kafeifei/xdial/core/engine"
 	"github.com/kafeifei/xdial/core/libbox"
 )
 
@@ -65,6 +66,7 @@ func main() {
 		log.Fatalf("build config: %v", err)
 	}
 
+	engine.SetInboundTCPAudit(true)
 	box := libbox.New(callback{})
 	log.Printf("connecting to %s", server)
 	if err := box.Start(server, username, password, configJSON); err != nil {

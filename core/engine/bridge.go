@@ -75,6 +75,7 @@ type VPNBridge struct {
 	upBytes      atomic.Uint64
 	downPackets  atomic.Uint64
 	downBytes    atomic.Uint64
+	inboundAudit *inboundTCPAudit
 }
 
 type VPNBridgeStats struct {
@@ -83,6 +84,27 @@ type VPNBridgeStats struct {
 	DownPackets uint64 `json:"down_packets"`
 	DownBytes   uint64 `json:"down_bytes"`
 	MTU         uint32 `json:"mtu,omitempty"`
+	// TCP counts recovery work done by the bridge's own TCP endpoints. Loss
+	// beyond the AnyConnect gateway is only repaired here, so these counters
+	// separate inner-path loss from outer-connection behaviour.
+	TCP VPNBridgeTCPStats `json:"tcp"`
+}
+
+// VPNBridgeTCPStats is a cumulative snapshot of the bridge netstack's TCP
+// counters since the bridge was created.
+type VPNBridgeTCPStats struct {
+	SegmentsReceived uint64 `json:"segments_received"`
+	SegmentsSent     uint64 `json:"segments_sent"`
+	Retransmits      uint64 `json:"retransmits"`
+	FastRetransmits  uint64 `json:"fast_retransmits"`
+	FastRecovery     uint64 `json:"fast_recovery"`
+	SACKRecovery     uint64 `json:"sack_recovery"`
+	TLPRecovery      uint64 `json:"tlp_recovery"`
+	Timeouts         uint64 `json:"timeouts"`
+	SpuriousRecovery uint64 `json:"spurious_recovery"`
+	DroppedPackets   uint64 `json:"dropped_packets"`
+	// InboundAudit is present only when SetInboundTCPAudit enabled it.
+	InboundAudit *InboundTCPAuditStats `json:"inbound_audit,omitempty"`
 }
 
 func normalizeBridgeMTU(mtu int) uint32 {
@@ -111,6 +133,10 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 	})
+	if err := configureBridgeTCP(s); err != nil {
+		s.Close()
+		return nil, err
+	}
 
 	ep := newDynamicMTUEndpoint(512, normalizeBridgeMTU(mtu))
 	if tcpErr := s.CreateNIC(nicID, ep); tcpErr != nil {
@@ -132,11 +158,49 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 	})
 
 	return &VPNBridge{
-		s:         s,
-		ep:        ep,
-		addr:      addr,
-		releaseIn: sslconvpn.ReleasePayloadBuffer,
+		s:            s,
+		ep:           ep,
+		addr:         addr,
+		releaseIn:    sslconvpn.ReleasePayloadBuffer,
+		inboundAudit: newInboundTCPAudit(),
 	}, nil
+}
+
+// configureBridgeTCP sets the TCP behaviour of the netstack that terminates
+// every connection carried over the AnyConnect tunnel. Remote servers talk to
+// this stack, not to the host kernel, so its defaults decide how they recover
+// from loss on the tunnel path.
+//
+//   - SACK: gVisor leaves it disabled. Without it a sender can repair only one
+//     hole per round trip (NewReno), so a lossy burst on a long path stalls a
+//     download for seconds. Kernel stacks, and therefore a full-tunnel client
+//     whose TCP runs in the kernel, always negotiate SACK.
+//   - RACK off: gVisor's RACK mishandles ACK timing and causes spurious
+//     retransmissions that shrink the congestion window
+//     (tailscale/tailscale#9707); classic SACK recovery is used instead.
+//   - reno pinned: avoids a cwnd overflow more likely under cubic
+//     (google/gvisor#11632) and keeps behaviour stable across upgrades.
+//
+// Buffer sizes stay at gVisor's defaults (1 MiB, auto-tuned up to 4 MiB), which
+// fit the Network Extension memory budget on iOS / tvOS.
+func configureBridgeTCP(s *stack.Stack) error {
+	sack := tcpip.TCPSACKEnabled(true)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
+		return fmt.Errorf("enable TCP SACK: %s", err)
+	}
+	recovery := tcpip.TCPRecovery(0)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &recovery); err != nil {
+		return fmt.Errorf("disable TCP RACK: %s", err)
+	}
+	cc := tcpip.CongestionControlOption("reno")
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &cc); err != nil {
+		return fmt.Errorf("set TCP congestion control: %s", err)
+	}
+	moderate := tcpip.TCPModerateReceiveBufferOption(true)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate); err != nil {
+		return fmt.Errorf("enable TCP receive buffer moderation: %s", err)
+	}
+	return nil
 }
 
 // Start bridges sslcon packet channels ↔ gVisor netstack and subscribes to
@@ -237,6 +301,7 @@ func (b *VPNBridge) vpnToStack(cSess *session.ConnSession) {
 			}
 			b.downPackets.Add(1)
 			b.downBytes.Add(uint64(len(pl.Data)))
+			b.inboundAudit.observe(pl.Data)
 			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
 				Payload: buffer.MakeWithData(pl.Data),
 			})
@@ -290,6 +355,25 @@ func (b *VPNBridge) Stats() VPNBridgeStats {
 		DownPackets: b.downPackets.Load(),
 		DownBytes:   b.downBytes.Load(),
 		MTU:         b.ep.MTU(),
+		TCP:         b.tcpStats(),
+	}
+}
+
+func (b *VPNBridge) tcpStats() VPNBridgeTCPStats {
+	stats := b.s.Stats()
+	tcpStats := stats.TCP
+	return VPNBridgeTCPStats{
+		SegmentsReceived: tcpStats.ValidSegmentsReceived.Value(),
+		SegmentsSent:     tcpStats.SegmentsSent.Value(),
+		Retransmits:      tcpStats.Retransmits.Value(),
+		FastRetransmits:  tcpStats.FastRetransmit.Value(),
+		FastRecovery:     tcpStats.FastRecovery.Value(),
+		SACKRecovery:     tcpStats.SACKRecovery.Value(),
+		TLPRecovery:      tcpStats.TLPRecovery.Value(),
+		Timeouts:         tcpStats.Timeouts.Value(),
+		SpuriousRecovery: tcpStats.SpuriousRecovery.Value(),
+		DroppedPackets:   stats.DroppedPackets.Value(),
+		InboundAudit:     b.inboundAudit.stats(),
 	}
 }
 

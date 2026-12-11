@@ -83,6 +83,25 @@ type VPNBridgeStats struct {
 	DownPackets uint64 `json:"down_packets"`
 	DownBytes   uint64 `json:"down_bytes"`
 	MTU         uint32 `json:"mtu,omitempty"`
+	// TCP counts recovery work done by the bridge's own TCP endpoints. Loss
+	// beyond the AnyConnect gateway is only repaired here, so these counters
+	// separate inner-path loss from outer-connection behaviour.
+	TCP VPNBridgeTCPStats `json:"tcp"`
+}
+
+// VPNBridgeTCPStats is a cumulative snapshot of the bridge netstack's TCP
+// counters since the bridge was created.
+type VPNBridgeTCPStats struct {
+	SegmentsReceived uint64 `json:"segments_received"`
+	SegmentsSent     uint64 `json:"segments_sent"`
+	Retransmits      uint64 `json:"retransmits"`
+	FastRetransmits  uint64 `json:"fast_retransmits"`
+	FastRecovery     uint64 `json:"fast_recovery"`
+	SACKRecovery     uint64 `json:"sack_recovery"`
+	TLPRecovery      uint64 `json:"tlp_recovery"`
+	Timeouts         uint64 `json:"timeouts"`
+	SpuriousRecovery uint64 `json:"spurious_recovery"`
+	DroppedPackets   uint64 `json:"dropped_packets"`
 }
 
 func normalizeBridgeMTU(mtu int) uint32 {
@@ -290,6 +309,24 @@ func (b *VPNBridge) Stats() VPNBridgeStats {
 		DownPackets: b.downPackets.Load(),
 		DownBytes:   b.downBytes.Load(),
 		MTU:         b.ep.MTU(),
+		TCP:         b.tcpStats(),
+	}
+}
+
+func (b *VPNBridge) tcpStats() VPNBridgeTCPStats {
+	stats := b.s.Stats()
+	tcpStats := stats.TCP
+	return VPNBridgeTCPStats{
+		SegmentsReceived: tcpStats.ValidSegmentsReceived.Value(),
+		SegmentsSent:     tcpStats.SegmentsSent.Value(),
+		Retransmits:      tcpStats.Retransmits.Value(),
+		FastRetransmits:  tcpStats.FastRetransmit.Value(),
+		FastRecovery:     tcpStats.FastRecovery.Value(),
+		SACKRecovery:     tcpStats.SACKRecovery.Value(),
+		TLPRecovery:      tcpStats.TLPRecovery.Value(),
+		Timeouts:         tcpStats.Timeouts.Value(),
+		SpuriousRecovery: tcpStats.SpuriousRecovery.Value(),
+		DroppedPackets:   stats.DroppedPackets.Value(),
 	}
 }
 

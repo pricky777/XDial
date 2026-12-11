@@ -589,3 +589,28 @@ func systemOnDemandFailureText(_ message: String, isChinese: Bool) -> String {
     }
     return message
 }
+
+/// Editor bindings must not trust a row index captured during render: SwiftUI can read or
+/// write a binding once more after its item was deleted or the list was rebuilt. Resolve the
+/// item by ID on every access, fall back to the rendered value once it is gone, and drop
+/// writes that no longer have a target.
+@MainActor
+func identifiedItemBinding<Item: Identifiable, Value>(
+    id: Item.ID,
+    in items: @escaping () -> [Item],
+    rendered: Value,
+    read: @escaping (Item) -> Value,
+    write: @escaping (_ index: Int, _ value: Value) -> Void
+) -> Binding<Value> {
+    Binding(
+        get: {
+            let current = items()
+            guard let index = current.firstIndex(where: { $0.id == id }) else { return rendered }
+            return read(current[index])
+        },
+        set: { value in
+            guard let index = items().firstIndex(where: { $0.id == id }) else { return }
+            write(index, value)
+        }
+    )
+}

@@ -7,8 +7,9 @@
 // with the same measurement tools.
 //
 // Every connection, including DNS (DoH to 1.1.1.1), leaves through the
-// AnyConnect line. Credentials come from the environment or an interactive
-// prompt and are never written to disk:
+// AnyConnect line. The server and username may come from the environment; the
+// password is read from the terminal, or as one line from a pipe, and is never
+// written to disk:
 //
 //	ANYCONNECT_SERVER=vpn.example.com go run ./cmd/anyconnect-bench -diagnostics diag.jsonl
 //
@@ -45,18 +46,16 @@ func main() {
 	interval := flag.Duration("interval", time.Second, "diagnostics sampling interval")
 	flag.Parse()
 
+	input := bufio.NewReader(os.Stdin)
 	server := strings.TrimSpace(os.Getenv("ANYCONNECT_SERVER"))
 	if server == "" {
-		server = prompt("AnyConnect server: ", false)
+		server = prompt(input, "AnyConnect server: ", false)
 	}
-	username := os.Getenv("ANYCONNECT_USERNAME")
+	username := strings.TrimSpace(os.Getenv("ANYCONNECT_USERNAME"))
 	if username == "" {
-		username = prompt("Username: ", false)
+		username = prompt(input, "Username: ", false)
 	}
-	password := os.Getenv("ANYCONNECT_PASSWORD")
-	if password == "" {
-		password = prompt("Password: ", true)
-	}
+	password := prompt(input, "Password: ", true)
 	if server == "" || username == "" || password == "" {
 		log.Fatal("server, username and password are required")
 	}
@@ -109,9 +108,15 @@ func main() {
 	}
 }
 
-func prompt(label string, secret bool) string {
-	fmt.Fprint(os.Stderr, label)
-	if secret {
+// prompt reads one value from the terminal, or one line from a pipe so a
+// wrapper script can hand over the password without placing it in argv or the
+// process environment.
+func prompt(input *bufio.Reader, label string, secret bool) string {
+	interactive := term.IsTerminal(int(os.Stdin.Fd()))
+	if interactive {
+		fmt.Fprint(os.Stderr, label)
+	}
+	if secret && interactive {
 		value, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(os.Stderr)
 		if err != nil {
@@ -119,11 +124,11 @@ func prompt(label string, secret bool) string {
 		}
 		return string(value)
 	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	line, err := input.ReadString('\n')
 	if err != nil && line == "" {
 		log.Fatalf("read %s: %v", strings.TrimSuffix(label, ": "), err)
 	}
-	return strings.TrimSpace(line)
+	return strings.TrimRight(line, "\r\n")
 }
 
 func writeDiagnostics(file *os.File, box *libbox.Libbox) {

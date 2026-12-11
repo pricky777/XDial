@@ -67,9 +67,8 @@ struct OnDemandConfiguration: Codable, Equatable, Sendable {
         var seen = Set<String>()
         var result: [String] = []
         for item in raw {
-            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
-            result.append(trimmed)
+            guard !item.isEmpty, seen.insert(item).inserted else { continue }
+            result.append(item)
         }
         return result
     }
@@ -96,15 +95,16 @@ struct OnDemandConfiguration: Codable, Equatable, Sendable {
     }
 
     /// 评估当前物理网络是否命中规则型按需的「自动断开」条件。
+    /// Wi-Fi SSID 按精确原文匹配（含前导/尾随空格与大小写），与系统 `NEOnDemandRule.ssidMatch` 保持一致。
     func matchesDisconnectRule(interface: NetworkInterfaceKind, ssid: String?) -> Bool {
         guard usesNetworkRules, isEffectiveOnDemandEnabled else { return false }
-        let trimmedSSID = ssid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let exactSSID = ssid ?? ""
         switch interface {
         case .wifi:
             if wifiEnabled {
-                return !trimmedSSID.isEmpty && normalizedExcludedSSIDs.contains(trimmedSSID)
+                return !exactSSID.isEmpty && normalizedExcludedSSIDs.contains(exactSSID)
             } else {
-                if !trimmedSSID.isEmpty && normalizedIncludedSSIDs.contains(trimmedSSID) {
+                if !exactSSID.isEmpty && normalizedIncludedSSIDs.contains(exactSSID) {
                     return false
                 }
                 return true

@@ -368,35 +368,19 @@ struct HomeView: View {
     }
 
     /// 点连接时，如果刚换过网络还没来得及判断，先等这一下，免得用错场景。
-    /// 若当前网络命中按需连接的自动断开规则（例如处于排除的 Wi-Fi），本次手动连接暂不启用系统按需，
-    /// 避免刚连上就被系统按需规则立刻断开。
+    /// 排除网络下的临时连接覆盖由所有连接入口共用的 TunnelManager.startTunnel 统一处理。
     private func connectAfterCheckingNetwork() {
         app.cancelPendingLaunchConnection()
-        let needsNetworkCheck = (autoScenario && !autoPilot.isFresh)
-            || (app.onDemandConfiguration.usesNetworkRules && app.onDemandConfiguration.isEffectiveOnDemandEnabled)
-        guard needsNetworkCheck else {
+        guard autoScenario, !autoPilot.isFresh else {
             app.connect()
             return
         }
         isPreparingConnection = true
         Task {
-            if autoScenario && !autoPilot.isFresh {
-                await refreshAutoScenario()
-            }
-            var allowSystemOnDemand = true
-            if app.onDemandConfiguration.usesNetworkRules
-                && app.onDemandConfiguration.isEffectiveOnDemandEnabled {
-                let ssid = await NetworkProbe.currentSSID()
-                if app.onDemandConfiguration.matchesDisconnectRule(
-                    interface: autoPilot.currentInterfaceKind,
-                    ssid: ssid
-                ) {
-                    allowSystemOnDemand = false
-                }
-            }
+            await refreshAutoScenario()
             isPreparingConnection = false
             if app.canConnect {
-                app.connect(allowSystemOnDemand: allowSystemOnDemand)
+                app.connect()
             } else if app.activeScenarioNeedsSignIn, let line = app.accountLine {
                 presentSignIn(line.id)
             }

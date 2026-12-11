@@ -77,8 +77,6 @@ final class ScenarioAutoPilot {
     private(set) var hasSurveyed = false
     /// 最近一次判断的经过。设置页的诊断和主屏不在同一个视图里，所以放在共享位置。
     static private(set) var lastRecord: ScenarioSurveyRecord?
-    /// 当前物理网络接口类型（Wi-Fi / 蜂窝 / 其他），供手动连接时评估按需排除规则。
-    private(set) var currentInterfaceKind: OnDemandConfiguration.NetworkInterfaceKind = .other
     /// 网络变了（换了 Wi-Fi、Wi-Fi 换成蜂窝）时调用，由主屏决定要不要重新判断。
     @ObservationIgnored var onNetworkChange: (() -> Void)?
 
@@ -137,17 +135,8 @@ final class ScenarioAutoPilot {
             // 换一个 Wi-Fi 时网卡不变、网关会变，所以把网关也算进去。
             let gateways = path.gateways.map { "\($0)" }.sorted().joined(separator: ",")
             let signature = "\(path.status):\(physical):\(gateways)"
-            let interfaceKind: OnDemandConfiguration.NetworkInterfaceKind
-            if path.usesInterfaceType(.wifi) {
-                interfaceKind = .wifi
-            } else if path.usesInterfaceType(.cellular) {
-                interfaceKind = .cellular
-            } else {
-                interfaceKind = .other
-            }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.currentInterfaceKind = interfaceKind
                 guard signature != self.lastPathSignature else { return }
                 let isFirst = self.lastPathSignature == nil
                 self.lastPathSignature = signature

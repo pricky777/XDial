@@ -629,6 +629,7 @@ final class AppState: ObservableObject {
     #endif
 
     private var isSyncingOnDemand = false
+    private var standbyOnDemandTask: Task<Void, Never>?
 
     @Published var onDemandConfiguration: OnDemandConfiguration {
         didSet {
@@ -661,10 +662,15 @@ final class AppState: ObservableObject {
             #endif
             persistence.defaults.synchronize()
             tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
-            if oldValue != onDemandConfiguration,
-               onDemandConfiguration.usesNetworkRules,
-               onDemandConfiguration.isEffectiveOnDemandEnabled {
-                armSystemOnDemandForStandbyIfPossible()
+            if !effective {
+                standbyOnDemandTask?.cancel()
+                standbyOnDemandTask = nil
+            } else if oldValue != onDemandConfiguration {
+                if hasActiveTunnel && tunnelManager?.systemOnDemandActive != true {
+                    armSystemOnDemandIfPossible()
+                } else if !hasActiveTunnel && onDemandConfiguration.usesNetworkRules {
+                    armSystemOnDemandIfPossible()
+                }
             }
         }
     }
@@ -695,6 +701,12 @@ final class AppState: ObservableObject {
             // 挂起或终止，必须在调用系统配置前把用户意图同步落盘。
             persistence.defaults.synchronize()
             tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
+            if !systemOnDemandEnabled {
+                standbyOnDemandTask?.cancel()
+                standbyOnDemandTask = nil
+            } else if hasActiveTunnel && tunnelManager?.systemOnDemandActive != true {
+                armSystemOnDemandIfPossible()
+            }
         }
     }
     @Published private(set) var systemOnDemandState: SystemOnDemandState = .disabled
@@ -1646,6 +1658,8 @@ final class AppState: ObservableObject {
     }
 
     func connect(origin: ConnectionTimeline.StartOrigin = .user, allowSystemOnDemand: Bool = true) {
+        standbyOnDemandTask?.cancel()
+        standbyOnDemandTask = nil
         if origin != .launch && origin != .updateRecovery {
             cancelPendingLaunchConnection()
             tunnelManager?.clearPendingAppUpdateRecovery()
@@ -1666,27 +1680,68 @@ final class AppState: ObservableObject {
         performConnectionStart(origin: origin, allowSystemOnDemand: allowSystemOnDemand)
     }
 
-    func armSystemOnDemandForStandbyIfPossible() {
-        guard onDemandConfiguration.usesNetworkRules,
-              onDemandConfiguration.isEffectiveOnDemandEnabled,
+    /// 为规则型按需连接（空闲待命）或在运行中隧道上切换模式重建安全启动包并激活系统按需。
+    func armSystemOnDemandIfPossible() {
+        guard onDemandConfiguration.isEffectiveOnDemandEnabled,
               dataUseNoticeAccepted,
-              !hasActiveTunnel,
               !isBusy,
-              canConnect,
               let tunnelManager else { return }
-        guard save(), activeConfigurationIssues.isEmpty else { return }
-        let anyConnect = activeVPNCredentials()
-        tunnelManager.armOnDemandWithProfile(profile: profile, anyConnect: anyConnect) { [weak self] result in
-            Task { @MainActor in
-                guard let self else { return }
-                switch result {
-                case .success:
-                    self.helperInstalled = true
-                case .failure(let error):
-                    appLog("armOnDemandWithProfile failed: \(error.localizedDescription)")
+
+        if hasActiveTunnel {
+            let targetProfile = runningProfileSnapshot ?? profile
+            guard let scenario = targetProfile.scenarios.first(where: { $0.id == targetProfile.activeScenarioID }),
+                  configurationIssues(for: scenario).isEmpty else { return }
+            let anyConnect = activeVPNCredentials(in: targetProfile)
+            standbyOnDemandTask?.cancel()
+            standbyOnDemandTask = nil
+            tunnelManager.armOnDemandWithProfile(profile: targetProfile, anyConnect: anyConnect) { [weak self] result in
+                Task { @MainActor in
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        self.helperInstalled = true
+                    case .failure(let error):
+                        appLog("armOnDemandWithProfile(live) failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+            return
+        }
+
+        guard onDemandConfiguration.usesNetworkRules,
+              canConnect,
+              save(),
+              activeConfigurationIssues.isEmpty else { return }
+
+        let targetProfile = profile
+        let anyConnect = activeVPNCredentials(in: targetProfile)
+        standbyOnDemandTask?.cancel()
+        standbyOnDemandTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            #if os(iOS)
+            await self.prepareScenarioCatalogForStandby(base: targetProfile)
+            #endif
+            guard !Task.isCancelled,
+                  self.onDemandConfiguration.usesNetworkRules,
+                  self.onDemandConfiguration.isEffectiveOnDemandEnabled,
+                  !self.hasActiveTunnel,
+                  !self.isBusy else { return }
+            tunnelManager.armOnDemandWithProfile(profile: targetProfile, anyConnect: anyConnect) { [weak self] result in
+                Task { @MainActor in
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        self.helperInstalled = true
+                    case .failure(let error):
+                        appLog("armOnDemandWithProfile(standby) failed: \(error.localizedDescription)")
+                    }
                 }
             }
         }
+    }
+
+    func armSystemOnDemandForStandbyIfPossible() {
+        armSystemOnDemandIfPossible()
     }
 
     private func performConnectionStart(origin: ConnectionTimeline.StartOrigin, allowSystemOnDemand: Bool) {
@@ -1755,6 +1810,8 @@ final class AppState: ObservableObject {
     // MARK: - Connect
 
     func disconnect() {
+        standbyOnDemandTask?.cancel()
+        standbyOnDemandTask = nil
         cancelPendingLaunchConnection()
         tunnelManager?.clearPendingAppUpdateRecovery()
         if !persistenceRequiresRecovery { engine.lastError = nil }
@@ -1791,6 +1848,8 @@ final class AppState: ObservableObject {
     }
 
     func removeTunnelProfile(completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        standbyOnDemandTask?.cancel()
+        standbyOnDemandTask = nil
         guard !hasActiveTunnel, !isBusy, let tunnelManager else {
             completion(.failure(TunnelRuntimeError.unavailable))
             return
@@ -1807,10 +1866,21 @@ final class AppState: ObservableObject {
 
     /// 只有活动场景恰好引用一条可用 AnyConnect 线路时才返回凭据。
     private func activeVPNCredentials() -> AnyConnectCredentials? {
-        guard !persistenceRequiresRecovery else { return nil }
-        guard activeAnyConnectLineIDs.count == 1,
-              let id = activeAnyConnectLineIDs.first,
-              let line = profile.lines.first(where: { $0.id == id }),
+        activeVPNCredentials(in: profile)
+    }
+
+    private func activeVPNCredentials(in targetProfile: Profile) -> AnyConnectCredentials? {
+        guard !persistenceRequiresRecovery,
+              let scenario = targetProfile.scenarios.first(where: { $0.id == targetProfile.activeScenarioID }) else {
+            return nil
+        }
+        let referenced = targetProfile.referencedLineIDs(in: scenario)
+        let vpnLineIDs = targetProfile.lines
+            .filter { referenced.contains($0.id) && $0.enabled && $0.type == "vpn" }
+            .map(\.id)
+        guard vpnLineIDs.count == 1,
+              let id = vpnLineIDs.first,
+              let line = targetProfile.lines.first(where: { $0.id == id }),
               isUsableRouteLine(line) else { return nil }
         return AnyConnectCredentials(
             server: line.vpnServer,
@@ -3474,6 +3544,16 @@ extension AppState {
 
     private func isCurrentTunnelScenarioRequest(_ generation: UInt64) -> Bool {
         generation == tunnelScenarioGeneration && isConnected && !disconnectRequested
+    }
+
+    /// 空闲态激活按需规则前，先把自动场景目录和策略写入共享 Keychain，
+    /// 让系统在 App 挂起期间按需冷启动隧道后能够直接执行场景匹配。
+    fileprivate func prepareScenarioCatalogForStandby(base: Profile) async {
+        guard let tunnelManager,
+              let policy = scenarioAutoPolicyProvider?(base) else { return }
+        let inputs = scenarioCatalogInputs(base: base, policy: policy)
+        guard !inputs.isEmpty else { return }
+        _ = await tunnelManager.rebuildScenarioCatalog(inputs: inputs, policy: policy, keepingOthers: false)
     }
 
     /// 连接成功后，为可能被自动选中的场景生成启动包，交给 VPN 扩展备用。

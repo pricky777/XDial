@@ -311,6 +311,11 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     private var systemOnDemandRequested = false
     private var onDemandConfiguration: OnDemandConfiguration = .defaultKeepAlive
     private var systemOnDemandSuspendedForSetup = false
+    #if os(iOS)
+    var onDemandNetworkProbe: @Sendable () async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) = {
+        await TunnelManager.resolveFakeNetworkForOnDemand()
+    }
+    #endif
 
     /// 被驱动的引擎。weak：存活锚点在 engine.retainedManager（engine 强持有 manager），
     /// 这里再强引用回 engine 会成环。engine 由 AppState 强持有，本 weak 不会先于它释放。
@@ -402,8 +407,22 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
         // 立即驱动引擎切到 connecting，UI 马上能看到「正在连接…」。
         engine?.simulateConnect()
         Task { @MainActor in
+            var effectiveAllow = allowSystemOnDemand
+            #if os(iOS)
+            if allowSystemOnDemand,
+               onDemandConfiguration.usesNetworkRules,
+               onDemandConfiguration.isEffectiveOnDemandEnabled {
+                let (interface, ssid) = await onDemandNetworkProbe()
+                effectiveAllow = TunnelManager.resolveAllowSystemOnDemand(
+                    requested: allowSystemOnDemand,
+                    configuration: onDemandConfiguration,
+                    interface: interface,
+                    ssid: ssid
+                )
+            }
+            #endif
             try? await Task.sleep(nanoseconds: 300_000_000)
-            systemOnDemandActive = allowSystemOnDemand
+            systemOnDemandActive = effectiveAllow
                 && systemOnDemandRequested
                 && !systemOnDemandSuspendedForSetup
             systemOnDemandState = systemOnDemandRequested
@@ -425,6 +444,8 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
             completion(.failure(TunnelRuntimeError.unavailable))
             return
         }
+        systemOnDemandActive = false
+        systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         isProfileInstalled = false
         completion(.success(()))
     }

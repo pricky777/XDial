@@ -120,7 +120,7 @@ struct ConnectionView: View {
     }
 
     private func primaryAction() {
-        if app.isConnected || app.waitingForNetwork {
+        if app.isConnected || app.waitingForNetwork || app.onDemandStandby {
             app.disconnect()
         } else {
             app.connect()

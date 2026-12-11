@@ -130,9 +130,12 @@ final class MobileIntentHost: XDialIntentHosting {
 
     func disconnect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
-        if app.hasFormalTunnel || app.engine.status == "connecting" || app.engine.status == "reconnecting" {
+        if app.hasFormalTunnel || app.waitingForNetwork || app.onDemandStandby
+            || app.engine.status == "connecting" || app.engine.status == "reconnecting" {
             app.disconnect()
-            _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }
+            _ = await waitForStatus(timeout: .seconds(10)) {
+                $0 == "disconnected" && !app.waitingForNetwork && !app.onDemandStandby
+            }
         } else if app.tailscaleSetupLineID != nil {
             await withCheckedContinuation { continuation in
                 app.finishTailscaleSetup { continuation.resume() }

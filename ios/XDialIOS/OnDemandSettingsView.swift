@@ -78,14 +78,12 @@ struct OnDemandSettingsView: View {
                         .accessibilityIdentifier("on-demand-detail-status")
                 }
 
-                if config.usesNetworkRules
-                    && config.isEffectiveOnDemandEnabled
+                if config.isEffectiveOnDemandEnabled
                     && app.systemOnDemandState == .pending
-                    && !app.hasActiveTunnel
                     && !app.isBusy
-                    && app.canConnect {
+                    && (app.hasActiveTunnel || (config.usesNetworkRules && app.canConnect)) {
                     Button {
-                        app.armSystemOnDemandForStandbyIfPossible()
+                        app.armSystemOnDemandIfPossible()
                     } label: {
                         Label(
                             app.tr("立即激活按需规则", "Activate On-Demand Rules Now"),
@@ -259,7 +257,7 @@ struct OnDemandSSIDListView: View {
                     Button(app.tr("添加", "Add")) {
                         addInput()
                     }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(input.isEmpty)
                     .accessibilityIdentifier("on-demand-ssid-add")
                 }
 
@@ -295,8 +293,7 @@ struct OnDemandSSIDListView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            currentSSID = await NetworkProbe.currentSSID()?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            currentSSID = await NetworkProbe.currentSSID()
         }
     }
 
@@ -323,9 +320,8 @@ struct OnDemandSSIDListView: View {
     }
 
     private func addInput() {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        addSSID(trimmed)
+        guard !input.isEmpty else { return }
+        addSSID(input)
         input = ""
     }
 

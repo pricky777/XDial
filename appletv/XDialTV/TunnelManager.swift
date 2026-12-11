@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Libbox
+import Network
 import Security
 import UIKit
 // NetworkExtension 的类型(NETunnelProviderManager 等)还没有做 Sendable 审计,
@@ -1119,6 +1120,12 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var onDemandConfiguration: OnDemandConfiguration = .defaultKeepAlive
     private var onDemandArmGeneration = 0
     #if os(iOS)
+    /// 查询当前物理接口类型与精确 Wi-Fi SSID，供所有连接入口在启动时评估是否命中按需断开规则。
+    var onDemandNetworkProbe: @Sendable () async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) = {
+        await TunnelManager.probeCurrentNetworkForOnDemand()
+    }
+    #endif
+    #if os(iOS)
     private var systemOnDemandPreferencesLoaded = false
     private var appAutoReconnectEnabled = true
     private let noticeDefaults: UserDefaults
@@ -1400,6 +1407,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     func removeProfile(completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        onDemandArmGeneration &+= 1
         #if os(iOS)
         discardReconnectNotice()
         #endif
@@ -1678,7 +1686,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                         manager.enableSystemOnDemand(existing)
                         completion(.success(()))
                     } else {
-                        manager.ensureConfigured(serverAddress: anyConnect?.server ?? "XDial") { result in
+                        manager.ensureConfigured(
+                            serverAddress: anyConnect?.server ?? "XDial",
+                            armGeneration: generation
+                        ) { result in
                             Task { @MainActor in
                                 guard manager.onDemandArmGeneration == generation,
                                       manager.onDemandConfiguration.isEffectiveOnDemandEnabled,
@@ -1719,6 +1730,75 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             completion()
         }
     }
+
+    static func resolveAllowSystemOnDemand(
+        requested: Bool,
+        configuration: OnDemandConfiguration,
+        interface: OnDemandConfiguration.NetworkInterfaceKind,
+        ssid: String?
+    ) -> Bool {
+        guard requested else { return false }
+        return !configuration.matchesDisconnectRule(interface: interface, ssid: ssid)
+    }
+
+    #if os(iOS)
+    static func probeCurrentNetworkForOnDemand() async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) {
+        async let interfaceKind = currentPhysicalInterfaceKind()
+        async let ssid = currentExactWiFiSSID()
+        return await (interfaceKind, ssid)
+    }
+
+    static func resolveFakeNetworkForOnDemand() async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) {
+        await probeCurrentNetworkForOnDemand()
+    }
+
+    private static func currentPhysicalInterfaceKind() async -> OnDemandConfiguration.NetworkInterfaceKind {
+        await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation<OnDemandConfiguration.NetworkInterfaceKind>(continuation)
+            let monitor = NWPathMonitor()
+            let queue = DispatchQueue(label: "xdial.ondemand.interface-probe")
+            monitor.pathUpdateHandler = { path in
+                let kind: OnDemandConfiguration.NetworkInterfaceKind
+                if path.usesInterfaceType(.wifi) {
+                    kind = .wifi
+                } else if path.usesInterfaceType(.cellular) {
+                    kind = .cellular
+                } else {
+                    kind = .other
+                }
+                monitor.cancel()
+                oneShot.finish(kind)
+            }
+            monitor.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 0.5) {
+                monitor.cancel()
+                oneShot.finish(.other)
+            }
+        }
+    }
+
+    private static func currentExactWiFiSSID() async -> String? {
+        #if targetEnvironment(simulator)
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-XDialFakeSSID"),
+           arguments.indices.contains(index + 1) {
+            let value = arguments[index + 1]
+            return value.isEmpty ? nil : value
+        }
+        return nil
+        #else
+        await withCheckedContinuation { continuation in
+            let oneShot = OneShotContinuation<String?>(continuation)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                oneShot.finish(nil)
+            }
+            NEHotspotNetwork.fetchCurrent { network in
+                oneShot.finish(network?.ssid)
+            }
+        }
+        #endif
+    }
+    #endif
 
     static func makeSystemOnDemandRules(
         for configuration: OnDemandConfiguration = .defaultKeepAlive
@@ -1968,9 +2048,11 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     func ensureConfigured(
         serverAddress: String,
         operationID: UUID? = nil,
+        armGeneration: Int? = nil,
         completion: (@Sendable (Result<Void, Error>) -> Void)? = nil
     ) {
-        guard isCurrentStartOperation(operationID) else { return }
+        guard isCurrentStartOperation(operationID),
+              armGeneration == nil || armGeneration == onDemandArmGeneration else { return }
         let mgr = manager ?? NETunnelProviderManager()
 
         let proto = NETunnelProviderProtocol()
@@ -2002,6 +2084,13 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             Task { @MainActor in
                 guard let self else { return }
                 guard self.isCurrentStartOperation(operationID) else { return }
+                if let armGeneration, armGeneration != self.onDemandArmGeneration {
+                    if box.value == nil {
+                        mgrBox.value.removeFromPreferences { _ in }
+                    }
+                    completion?(.success(()))
+                    return
+                }
                 if let error = box.value {
                     appLog("TunnelManager.save: error \(error.localizedDescription)")
                     completion?(.failure(error))
@@ -3141,13 +3230,29 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     manager.finishStartOperation(operationID, result: .failure(error))
                 case .success(let session):
                     manager.recordTimeline("config_generated", result: .ok, ms: generationMS)
+                    var effectiveAllowSystemOnDemand = allowSystemOnDemand
+                    #if os(iOS)
+                    if allowSystemOnDemand,
+                       manager.onDemandConfiguration.usesNetworkRules,
+                       manager.onDemandConfiguration.isEffectiveOnDemandEnabled {
+                        let (interface, ssid) = await manager.onDemandNetworkProbe()
+                        guard manager.isCurrentStartOperation(operationID) else { return }
+                        effectiveAllowSystemOnDemand = Self.resolveAllowSystemOnDemand(
+                            requested: allowSystemOnDemand,
+                            configuration: manager.onDemandConfiguration,
+                            interface: interface,
+                            ssid: ssid
+                        )
+                    }
+                    #endif
+                    manager.activeStartAllowsSystemOnDemand = effectiveAllowSystemOnDemand
                     manager.startPreparedTunnel(
                         operationID: operationID,
                         configJSON: session.configJSON,
                         switchParameters: session.parameters,
                         allowInsecure: allowInsecure,
                         anyConnect: anyConnect,
-                        allowSystemOnDemand: allowSystemOnDemand
+                        allowSystemOnDemand: effectiveAllowSystemOnDemand
                     )
                 }
             }

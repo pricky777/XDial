@@ -291,19 +291,19 @@ final class OnDemandReconnectTests: XCTestCase {
             keepAlive: false,
             onDemandEnabled: true,
             wifiEnabled: true,
-            excludedSSIDs: [" Office-WiFi ", "Home-5G", "Office-WiFi", "   "],
+            excludedSSIDs: ["Office-WiFi", "Office-WiFi ", "Home-5G", "Office-WiFi", ""],
             cellularEnabled: true
         )
         XCTAssertTrue(config.usesNetworkRules)
         XCTAssertTrue(config.isEffectiveOnDemandEnabled)
-        XCTAssertEqual(config.normalizedExcludedSSIDs, ["Office-WiFi", "Home-5G"])
+        XCTAssertEqual(config.normalizedExcludedSSIDs, ["Office-WiFi", "Office-WiFi ", "Home-5G"])
 
         let rules = TunnelManager.makeSystemOnDemandRules(for: config)
         XCTAssertEqual(rules.count, 3)
 
         let disconnectExcluded = try XCTUnwrap(rules[0] as? NEOnDemandRuleDisconnect)
         XCTAssertEqual(disconnectExcluded.interfaceTypeMatch, .wiFi)
-        XCTAssertEqual(disconnectExcluded.ssidMatch, ["Office-WiFi", "Home-5G"])
+        XCTAssertEqual(disconnectExcluded.ssidMatch, ["Office-WiFi", "Office-WiFi ", "Home-5G"])
 
         let connectWiFi = try XCTUnwrap(rules[1] as? NEOnDemandRuleConnect)
         XCTAssertEqual(connectWiFi.interfaceTypeMatch, .wiFi)
@@ -362,11 +362,12 @@ final class OnDemandReconnectTests: XCTestCase {
             keepAlive: false,
             onDemandEnabled: true,
             wifiEnabled: true,
-            excludedSSIDs: ["Office-WiFi", "Home-5G"],
+            excludedSSIDs: ["Office-WiFi ", "Home-5G"],
             cellularEnabled: false
         )
-        XCTAssertTrue(excludeConfig.matchesDisconnectRule(interface: .wifi, ssid: "Office-WiFi"))
-        XCTAssertFalse(excludeConfig.matchesDisconnectRule(interface: .wifi, ssid: "office-wifi"))
+        XCTAssertTrue(excludeConfig.matchesDisconnectRule(interface: .wifi, ssid: "Office-WiFi "))
+        XCTAssertFalse(excludeConfig.matchesDisconnectRule(interface: .wifi, ssid: "Office-WiFi"))
+        XCTAssertFalse(excludeConfig.matchesDisconnectRule(interface: .wifi, ssid: "office-wifi "))
         XCTAssertFalse(excludeConfig.matchesDisconnectRule(interface: .wifi, ssid: "CoffeeShop"))
         XCTAssertTrue(excludeConfig.matchesDisconnectRule(interface: .cellular, ssid: nil))
         XCTAssertFalse(excludeConfig.matchesDisconnectRule(interface: .other, ssid: nil))
@@ -375,17 +376,52 @@ final class OnDemandReconnectTests: XCTestCase {
             keepAlive: false,
             onDemandEnabled: true,
             wifiEnabled: false,
-            includedSSIDs: ["Cafe"],
+            includedSSIDs: [" Cafe"],
             cellularEnabled: true
         )
-        XCTAssertFalse(includeConfig.matchesDisconnectRule(interface: .wifi, ssid: "Cafe"))
+        XCTAssertFalse(includeConfig.matchesDisconnectRule(interface: .wifi, ssid: " Cafe"))
+        XCTAssertTrue(includeConfig.matchesDisconnectRule(interface: .wifi, ssid: "Cafe"))
         XCTAssertTrue(includeConfig.matchesDisconnectRule(interface: .wifi, ssid: "Home"))
         XCTAssertTrue(includeConfig.matchesDisconnectRule(interface: .wifi, ssid: nil))
         XCTAssertFalse(includeConfig.matchesDisconnectRule(interface: .cellular, ssid: nil))
 
         let keepAlive = OnDemandConfiguration.defaultKeepAlive
-        XCTAssertFalse(keepAlive.matchesDisconnectRule(interface: .wifi, ssid: "XINDONG"))
+        XCTAssertFalse(keepAlive.matchesDisconnectRule(interface: .wifi, ssid: "Office-WiFi "))
         XCTAssertFalse(keepAlive.matchesDisconnectRule(interface: .cellular, ssid: nil))
+    }
+
+    func testResolveAllowSystemOnDemandCoversSharedConnectionPath() {
+        let rulesConfig = OnDemandConfiguration(
+            keepAlive: false,
+            onDemandEnabled: true,
+            wifiEnabled: true,
+            excludedSSIDs: ["Office-WiFi"],
+            cellularEnabled: false
+        )
+        XCTAssertFalse(TunnelManager.resolveAllowSystemOnDemand(
+            requested: true,
+            configuration: rulesConfig,
+            interface: .wifi,
+            ssid: "Office-WiFi"
+        ))
+        XCTAssertFalse(TunnelManager.resolveAllowSystemOnDemand(
+            requested: true,
+            configuration: rulesConfig,
+            interface: .cellular,
+            ssid: nil
+        ))
+        XCTAssertTrue(TunnelManager.resolveAllowSystemOnDemand(
+            requested: true,
+            configuration: rulesConfig,
+            interface: .wifi,
+            ssid: "CoffeeShop"
+        ))
+        XCTAssertFalse(TunnelManager.resolveAllowSystemOnDemand(
+            requested: false,
+            configuration: rulesConfig,
+            interface: .wifi,
+            ssid: "CoffeeShop"
+        ))
     }
 
     func testOnDemandConfigurationRoundTripAndDisconnectedArmPolicy() throws {

@@ -6,15 +6,20 @@
 // extension, so two builds of the Go core can be compared on the same machine
 // with the same measurement tools.
 //
-// Every connection, including DNS (DoH to 1.1.1.1), leaves through the
-// AnyConnect line. The server and username may come from the environment; the
-// password is read from the terminal, or as one line from a pipe, and is never
-// written to disk:
+// Like the macOS Transparent Proxy provider, it reports the default Underlay
+// interface and the interface snapshot to libbox and enables Underlay socket
+// binding before starting. Every connection, including DNS (DoH to 1.1.1.1),
+// leaves through the AnyConnect line. The server and username may come from
+// the environment; the password is read from the terminal, or as one line from
+// a pipe, and is never written to disk:
 //
 //	ANYCONNECT_SERVER=vpn.example.com go run ./cmd/anyconnect-bench -diagnostics diag.jsonl
 //
 // The process prints "READY socks5=127.0.0.1:<port>" once the tunnel is up and
 // runs until it receives SIGINT or SIGTERM.
+//
+// -selftest runs the same startup path against an in-process mock gateway and
+// exits; it needs no credentials and does not contact any real gateway.
 package main
 
 import (
@@ -40,11 +45,32 @@ type callback struct{}
 func (callback) OnStatusChanged(statusJSON string) { log.Printf("[status] %s", statusJSON) }
 func (callback) OnError(code int, message string)  { log.Printf("[error %d] %s", code, message) }
 
+type startOptions struct {
+	server        string
+	username      string
+	password      string
+	allowInsecure bool
+	socksPort     int
+	interfaceName string
+}
+
 func main() {
 	socksPort := flag.Int("socks-port", 18964, "local SOCKS5 listen port on 127.0.0.1")
 	diagnosticsPath := flag.String("diagnostics", "", "append a libbox diagnostics JSON line to this file at -interval")
 	interval := flag.Duration("interval", time.Second, "diagnostics sampling interval")
+	interfaceName := flag.String("interface", "", "Underlay interface name (default: the interface routing to the public Internet)")
+	selfTest := flag.Bool("selftest", false, "start against an in-process mock gateway, verify the SOCKS listener and exit")
 	flag.Parse()
+
+	if *selfTest {
+		report, err := runSelfTest(*socksPort, *interfaceName)
+		if err != nil {
+			fmt.Printf("SELFTEST FAILED: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("SELFTEST OK %s\n", report)
+		return
+	}
 
 	input := bufio.NewReader(os.Stdin)
 	server := strings.TrimSpace(os.Getenv("ANYCONNECT_SERVER"))
@@ -60,19 +86,18 @@ func main() {
 		log.Fatal("server, username and password are required")
 	}
 
-	configJSON, err := benchConfig(*socksPort)
+	box, underlay, err := startBench(startOptions{
+		server:        server,
+		username:      username,
+		password:      password,
+		socksPort:     *socksPort,
+		interfaceName: *interfaceName,
+	})
+	password = ""
 	if err != nil {
-		log.Fatalf("build config: %v", err)
-	}
-
-	engine.SetInboundTCPAudit(true)
-	box := libbox.New(callback{})
-	log.Printf("connecting to %s", server)
-	if err := box.Start(server, username, password, configJSON); err != nil {
 		log.Fatalf("start: %v", err)
 	}
-	password = ""
-	fmt.Printf("READY socks5=127.0.0.1:%d\n", *socksPort)
+	fmt.Printf("READY socks5=127.0.0.1:%d underlay=%s\n", *socksPort, underlay)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
@@ -82,6 +107,7 @@ func main() {
 	if *diagnosticsPath != "" {
 		diagnostics, err = os.OpenFile(*diagnosticsPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
+			_ = box.Stop()
 			log.Fatalf("open diagnostics: %v", err)
 		}
 		defer diagnostics.Close()
@@ -106,6 +132,34 @@ func main() {
 			return
 		}
 	}
+}
+
+// startBench prepares libbox the way the macOS Transparent Proxy provider does
+// and starts the AnyConnect line. On failure nothing is left running.
+func startBench(opts startOptions) (*libbox.Libbox, string, error) {
+	configJSON, err := benchConfig(opts.socksPort)
+	if err != nil {
+		return nil, "", fmt.Errorf("build config: %w", err)
+	}
+	engine.SetInboundTCPAudit(true)
+	box := libbox.New(callback{})
+	underlay, err := configureUnderlay(box, opts.interfaceName)
+	if err != nil {
+		return nil, "", err
+	}
+	log.Printf("underlay interface %s; connecting to %s", underlay, opts.server)
+	if err := box.StartResolvedWithInsecure(
+		opts.server,
+		"",
+		opts.username,
+		opts.password,
+		opts.allowInsecure,
+		configJSON,
+	); err != nil {
+		_ = box.Stop()
+		return nil, "", err
+	}
+	return box, underlay, nil
 }
 
 // prompt reads one value from the terminal, or one line from a pipe so a

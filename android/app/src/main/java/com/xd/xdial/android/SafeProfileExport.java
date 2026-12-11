@@ -70,8 +70,9 @@ final class SafeProfileExport {
    JSONObject object=(JSONObject)value;
    for(Iterator<String> keys=object.keys();keys.hasNext();){
     String key=keys.next();checkText(key,false);
-    if((key.equals("url")||key.endsWith("_url"))&&!"".equals(object.get(key)))throw new IOException();
-    checkText(object.get(key),key.equals("cidrs")||key.equals("ip_cidr"));
+    Object entry=object.get(key);
+    if((key.equals("url")||key.endsWith("_url"))&&!(entry instanceof String&&((String)entry).isEmpty()))throw new IOException();
+    checkText(entry,key.equals("cidrs")||key.equals("ip_cidr"));
    }
   }else if(value instanceof JSONArray){
    JSONArray array=(JSONArray)value;

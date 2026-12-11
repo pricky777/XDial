@@ -33,5 +33,13 @@ public final class SafeProfileExportTest {
    }catch(IOException expected){}
   }
   SafeProfileExport.checkText(new JSONObject().put("cidrs",new JSONArray().put("10.0.0.0/8")),false);
+  // Only empty URL fields may be exported.
+  SafeProfileExport.checkText(new JSONObject().put("url","").put("group_url",""),false);
+  for(Object url:new Object[]{"remote",0}){
+   try{
+    SafeProfileExport.checkText(new JSONObject().put("url",url),false);
+    throw new AssertionError("url accepted: "+url);
+   }catch(IOException expected){}
+  }
  }
 }

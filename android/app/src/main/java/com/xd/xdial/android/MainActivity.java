@@ -86,7 +86,7 @@ public final class MainActivity extends LocalizedActivity {
  private TextView connectionStatus;
  private String lastConnectionState="";
  private final Handler handler = new Handler();
- private final Runnable refresh = new Runnable() { public void run() { syncDuration(); diagnostics.setText((ServiceText.display(MainActivity.this,TunnelService.surveyResult)+"\n"+ServiceText.display(MainActivity.this,TunnelService.probeResult)).trim()); if(lastActive!=TunnelService.active||lastSelectionRevision!=TunnelService.selectionRevision||!lastConnectionState.equals(TunnelService.state)){lastSelectionRevision=TunnelService.selectionRevision;lastActive=TunnelService.active;lastConnectionState=TunnelService.state;connectionStatus.setText(ServiceText.display(MainActivity.this,lastConnectionState));refreshSelection();}renderHero();handler.postDelayed(this, 500); } };
+ private final Runnable refresh = new Runnable() { @Override public void run() { syncDuration(); diagnostics.setText((ServiceText.display(MainActivity.this,TunnelService.surveyResult)+"\n"+ServiceText.display(MainActivity.this,TunnelService.probeResult)).trim()); if(lastActive!=TunnelService.active||lastSelectionRevision!=TunnelService.selectionRevision||!lastConnectionState.equals(TunnelService.state)){lastSelectionRevision=TunnelService.selectionRevision;lastActive=TunnelService.active;lastConnectionState=TunnelService.state;connectionStatus.setText(ServiceText.display(MainActivity.this,lastConnectionState));refreshSelection();}renderHero();handler.postDelayed(this, 500); } };
  @Override public void onCreate(Bundle saved) {
   super.onCreate(saved);
   reviewingVpnRemoval=saved!=null&&saved.getBoolean("reviewingVpnRemoval");

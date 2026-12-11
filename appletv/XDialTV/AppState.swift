@@ -310,10 +310,12 @@ protocol TunnelManaging: AnyObject {
         keepingOthers: Bool
     ) async -> String?
     /// 系统接管、隧道没在运行时，按最新配置重建场景目录，并把系统冷启动要用的启动包换成当前场景的新包。
+    /// preparingUncached：网络直连可用，缓存里缺的规则等资源就地下载。全部场景都生成好时返回 true。
     func refreshHeldStartPackages(
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
-        policy: ScenarioAutoPolicy
+        policy: ScenarioAutoPolicy,
+        preparingUncached: Bool
     ) async -> Bool
     /// 只更新场景目录里的判断规则（例如关掉「自动」）。目录不存在时返回 false。
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool
@@ -380,7 +382,8 @@ extension TunnelManaging {
     func refreshHeldStartPackages(
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
-        policy: ScenarioAutoPolicy
+        policy: ScenarioAutoPolicy,
+        preparingUncached: Bool
     ) async -> Bool { false }
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool { false }
     func requestScenarioSwitch(to scenarioID: String, revision: String, reapply: Bool) async -> ScenarioSwitchReply { .unsupported }
@@ -3501,6 +3504,7 @@ extension AppState {
 
     /// 隧道没运行时，系统用保存的启动包连接，扩展再按场景目录换场景。这两样按最新配置生成：
     /// 停在系统接管后补齐，之后配置改了就重新生成，离开这里时系统连上的就是最新配置。
+    /// 有场景缺资源没生成好时不记为完成，下次刷新（回到前台、状态变化、改配置）再补。
     private func refreshHeldStartPackages() {
         // 引擎刚报「已断开」时（@Published 在 willSet 里发出）engine.status 可能还是旧值，
         // 这里只看系统接管，隧道是否真的没在运行等下面稍后再确认。
@@ -3514,8 +3518,10 @@ extension AppState {
             // 连续修改配置时只生成一次。
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled, let self, self.waitingForNetwork else { return }
+            // 在不需要 VPN 的 Wi-Fi 上网络直连可用，缺的规则等资源就地下载；等网络恢复时只用缓存。
             if await tunnelManager.refreshHeldStartPackages(
-                inputs: inputs, activeScenarioID: activeScenarioID, policy: policy
+                inputs: inputs, activeScenarioID: activeScenarioID, policy: policy,
+                preparingUncached: self.onDemandStandby
             ), !Task.isCancelled {
                 self.heldStartProfileData = data
             }

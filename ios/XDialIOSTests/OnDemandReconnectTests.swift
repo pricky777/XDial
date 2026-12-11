@@ -280,6 +280,23 @@ final class OnDemandReconnectTests: XCTestCase {
         ))
     }
 
+    func testSavedOnDemandRulesAreRewrittenOnlyWhenTheyDifferFromTheWiFiPolicy() {
+        let office = TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office"])
+
+        XCTAssertTrue(TunnelManager.onDemandRulesMatch(
+            TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Office"]), office
+        ))
+        // 升级前保存的只有一条 Connect，或者名单换了：都要改写。
+        XCTAssertFalse(TunnelManager.onDemandRulesMatch(TunnelManager.makeSystemOnDemandRules(), office))
+        XCTAssertFalse(TunnelManager.onDemandRulesMatch(
+            TunnelManager.makeSystemOnDemandRules(disconnectSSIDs: ["Home"]), office
+        ))
+        XCTAssertFalse(TunnelManager.onDemandRulesMatch(nil, office))
+        XCTAssertTrue(TunnelManager.onDemandRulesMatch(
+            TunnelManager.makeSystemOnDemandRules(), TunnelManager.makeSystemOnDemandRules()
+        ))
+    }
+
     func testPostUpdateTransitionFailuresKeepSecureEnvelopeIntact() {
         for stage in [
             "network_settings_failed",

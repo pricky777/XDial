@@ -1127,6 +1127,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var noticeStopRequested = false
     /// 场景设成不需要 VPN 的 Wi-Fi。系统按需规则在这些 Wi-Fi 上让 VPN 保持断开，离开后照常连接。
     private(set) var onDemandDisconnectSSIDs: [String] = []
+    /// App 已经算出过这份名单。在此之前不按名单改写系统里的规则。
+    private var onDemandDisconnectSSIDsKnown = false
     /// 读当前 Wi-Fi 名称；测试里替换。
     var currentWiFiSSID: @Sendable () async -> String? = { await NetworkProbe.currentSSID() }
     /// 本次手动连接开始时读到的 Wi-Fi，和生成配置同时进行。
@@ -1392,6 +1394,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 ) {
                     self.suspendSystemOnDemand(clearEnvelope: true) {}
                 }
+                #if os(iOS)
+                self.reconcileSystemOnDemandRules()
+                #endif
                 completion?(.success(()))
             }
         }
@@ -1567,12 +1572,32 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     /// 换成新的「不需要 VPN 的 Wi-Fi」名单。系统已经接管时立刻改写规则：正连着其中某个 Wi-Fi
     /// 的话系统会断开 VPN，离开后再连上。手动连接进行中不改，等它开启接管时自然用上新名单。
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
-        guard ssids != onDemandDisconnectSSIDs else { return }
         onDemandDisconnectSSIDs = ssids
-        guard let manager, systemOnDemandRequested, !systemOnDemandSuspendedForSetup,
+        onDemandDisconnectSSIDsKnown = true
+        reconcileSystemOnDemandRules()
+    }
+
+    /// 系统接管已开启时，让系统里保存的按需规则跟上名单：名单变了、升级前留下的旧规则，
+    /// 或者名单定下时 VPN 配置还没读出来（读出来后在 loadFromPreferences 里再对一次）。
+    private func reconcileSystemOnDemandRules() {
+        guard onDemandDisconnectSSIDsKnown, let manager, systemOnDemandRequested,
+              !systemOnDemandSuspendedForSetup,
               systemOnDemandActive || onDemandSaveID != nil,
-              !startOperationState.hasPendingOperation else { return }
+              !startOperationState.hasPendingOperation,
+              !Self.onDemandRulesMatch(manager.onDemandRules, systemOnDemandRules) else { return }
+        recordTimeline("on_demand.rules_updated")
         enableSystemOnDemand(manager)
+    }
+
+    /// 系统里保存的按需规则和要写的是否一致。规则每次从系统读出都是新对象，只能比内容。
+    static func onDemandRulesMatch(_ current: [NEOnDemandRule]?, _ desired: [NEOnDemandRule]) -> Bool {
+        let current = current ?? []
+        guard current.count == desired.count else { return false }
+        return zip(current, desired).allSatisfy { saved, wanted in
+            saved.action == wanted.action
+                && saved.interfaceTypeMatch == wanted.interfaceTypeMatch
+                && (saved.ssidMatch ?? []) == (wanted.ssidMatch ?? [])
+        }
     }
 
     /// 最多等两秒读 Wi-Fi 名称；读不到当作不在这些 Wi-Fi 上，照常拨号。
@@ -3351,21 +3376,80 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         policy: ScenarioAutoPolicy,
         keepingOthers: Bool
     ) async -> String? {
+        await buildScenarioCatalog(
+            inputs: inputs, policy: policy, keepingOthers: keepingOthers, preparingUncached: false
+        ).revision
+    }
+
+    private struct ScenarioCatalogBuild: Sendable {
+        var revision: String?
+        /// 有场景这次没生成、之后可能成功（缓存里缺资源、网络暂时不通）。
+        var retryLater = false
+    }
+
+    private enum CatalogStartSession: Sendable {
+        case ready(StartSession)
+        case retryLater
+        case unavailable
+    }
+
+    /// 目录条目要能在隧道里直接切换，只收现成的配置：先只用已缓存的资源生成；preparingUncached 时
+    /// （隧道没运行、网络直连可用）缓存缺了再像手动连接一样下载后生成。
+    nonisolated private static func catalogStartSession(
+        for input: ScenarioCatalogInput,
+        basePath: String,
+        preparingUncached: Bool
+    ) -> CatalogStartSession {
+        let generate = { (cachedOnly: Bool) in
+            generateStartSession(
+                profileJSON: input.profileJSON,
+                server: input.anyConnect?.server ?? "",
+                basePath: basePath,
+                scenarioID: input.scenarioID,
+                scenarioName: input.scenarioName,
+                cachedOnly: cachedOnly
+            )
+        }
+        if case .success(let session) = generate(true) { return .ready(session) }
+        guard preparingUncached else { return .retryLater }
+        switch generate(false) {
+        case .success(let session):
+            // 网络暂时不通时拿到的是留给扩展冷启动时准备的空配置，不能直接用来切换。
+            let pending = OnDemandStartEnvelope.needsPreparation(
+                configJSON: session.configJSON,
+                preparationProfile: session.parameters["preparation_profile"] ?? ""
+            )
+            return pending ? .retryLater : .ready(session)
+        case .failure:
+            return .unavailable
+        }
+    }
+
+    private func buildScenarioCatalog(
+        inputs: [ScenarioCatalogInput],
+        policy: ScenarioAutoPolicy,
+        keepingOthers: Bool,
+        preparingUncached: Bool
+    ) async -> ScenarioCatalogBuild {
         let basePath = XDialIdentity.sharedWritableContainerURL(appGroup: kAppGroupIdentifier)?.path ?? ""
-        guard !basePath.isEmpty, !inputs.isEmpty else { return nil }
+        guard !basePath.isEmpty, !inputs.isEmpty else { return ScenarioCatalogBuild() }
         let buildID = scenarioCatalogBuildState.begin(policy: policy)
-        let entries: [String: Data] = await withCheckedContinuation { continuation in
+        let generated: (entries: [String: Data], retryLater: Bool) = await withCheckedContinuation { continuation in
             Self.configGenerationQueue.submit {
                 var entries: [String: Data] = [:]
+                var retryLater = false
                 for input in inputs.prefix(ScenarioSwitchCatalog.maxEntries) {
-                    guard case .success(let session) = Self.generateStartSession(
-                        profileJSON: input.profileJSON,
-                        server: input.anyConnect?.server ?? "",
-                        basePath: basePath,
-                        scenarioID: input.scenarioID,
-                        scenarioName: input.scenarioName,
-                        cachedOnly: true
-                    ) else {
+                    let session: StartSession
+                    switch Self.catalogStartSession(
+                        for: input, basePath: basePath, preparingUncached: preparingUncached
+                    ) {
+                    case .ready(let ready):
+                        session = ready
+                    case .retryLater:
+                        retryLater = true
+                        appLog("scenario catalog: skipped \(input.scenarioID), resources not ready")
+                        continue
+                    case .unavailable:
                         appLog("scenario catalog: skipped \(input.scenarioID), config generation failed")
                         continue
                     }
@@ -3385,11 +3469,13 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     guard envelope.isValid, let data = try? JSONEncoder().encode(envelope) else { continue }
                     entries[input.scenarioID] = data
                 }
-                continuation.resume(returning: entries)
+                continuation.resume(returning: (entries, retryLater))
             }
         }
+        let entries = generated.entries
+        var build = ScenarioCatalogBuild(retryLater: generated.retryLater)
         guard let policy = scenarioCatalogBuildState.policyForCompletion(buildID, cancelled: Task.isCancelled),
-              !entries.isEmpty else { return nil }
+              !entries.isEmpty else { return build }
         var merged = entries
         if keepingOthers, case .available(let existing) = ScenarioSwitchCatalogStore.load() {
             for (scenarioID, entry) in existing.entries
@@ -3403,22 +3489,27 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         let status = ScenarioSwitchCatalogStore.save(catalog)
         guard status == errSecSuccess else {
             appLog("scenario catalog: save failed status=\(status)")
-            return nil
+            return build
         }
         appLog("scenario catalog: saved \(entries.count) scenario(s)")
-        return catalog.revision
+        build.revision = catalog.revision
+        return build
     }
 
     /// 系统接管、隧道没在运行（等网络恢复，或在不需要 VPN 的 Wi-Fi 上待命）时，按最新配置重建场景目录，
     /// 再把系统冷启动要用的启动包换成当前场景的新包。期间系统开始连接、用户断开或发起了连接就作罢。
+    /// 有场景缺资源这次没生成时仍换上能生成的部分，但返回 false，下次再补。
     func refreshHeldStartPackages(
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
-        policy: ScenarioAutoPolicy
+        policy: ScenarioAutoPolicy,
+        preparingUncached: Bool
     ) async -> Bool {
-        guard holdsSystemStartPackage,
-              await rebuildScenarioCatalog(inputs: inputs, policy: policy, keepingOthers: false) != nil,
-              holdsSystemStartPackage,
+        guard holdsSystemStartPackage else { return false }
+        let build = await buildScenarioCatalog(
+            inputs: inputs, policy: policy, keepingOthers: false, preparingUncached: preparingUncached
+        )
+        guard build.revision != nil, holdsSystemStartPackage,
               case .available(let catalog) = ScenarioSwitchCatalogStore.load(),
               let data = catalog.entries[activeScenarioID],
               let envelope = try? JSONDecoder().decode(OnDemandStartEnvelope.self, from: data),
@@ -3429,9 +3520,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
            let plan = try? JSONDecoder().decode(TunnelAcceptancePlan.self, from: Data(rawPlan.utf8)) {
             activeAcceptancePlan = plan
         }
-        recordTimeline("on_demand.start_package_refreshed")
-        appLog("TunnelManager.onDemand: start package refreshed")
-        return true
+        recordTimeline("on_demand.start_package_refreshed", detail: build.retryLater ? "partial" : nil)
+        appLog("TunnelManager.onDemand: start package refreshed\(build.retryLater ? " (partial)" : "")")
+        return !build.retryLater
     }
 
     /// 系统接管中、隧道没在运行，也没有手动连接在进行。

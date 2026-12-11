@@ -228,29 +228,23 @@ final class HomeViewUITests: XCTestCase {
         XCTAssertTrue(report.contains("DNS：通过"), "DNS 验收没有通过")
 
         app.navigationBars["诊断详情"].buttons["设置"].tap()
-        let onDemandEntry = app.buttons["settings-on-demand"]
-        for _ in 0..<5 where !onDemandEntry.exists {
+        let onDemandToggle = app.switches["system-on-demand-reconnect"]
+        for _ in 0..<5 where !onDemandToggle.exists {
             app.swipeDown()
         }
-        guard onDemandEntry.waitForExistence(timeout: 10) else {
-            XCTFail("设置页缺少按需连接入口")
+        guard onDemandToggle.waitForExistence(timeout: 10) else {
+            XCTFail("设置页缺少系统按需重连开关")
             return
         }
-        onDemandEntry.tap()
-        let keepAliveToggle = app.switches["on-demand-keep-alive"]
-        guard keepAliveToggle.waitForExistence(timeout: 10) else {
-            XCTFail("按需连接页缺少保持运行开关")
-            return
-        }
-        if keepAliveToggle.value as? String != "1" {
-            keepAliveToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        if onDemandToggle.value as? String != "1" {
+            onDemandToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         }
         let onDemandEnabled = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", "1"),
-            object: keepAliveToggle
+            object: onDemandToggle
         )
         XCTAssertEqual(XCTWaiter.wait(for: [onDemandEnabled], timeout: 10), .completed)
-        XCTAssertTrue(app.staticTexts["on-demand-detail-status"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["system-on-demand-status"].waitForExistence(timeout: 10))
 
         app.terminate()
         app.launch()
@@ -892,11 +886,7 @@ final class HomeViewUITests: XCTestCase {
         let app = launchApp()
         app.tabBars.buttons["设置"].tap()
 
-        let entry = app.buttons["settings-on-demand"]
-        XCTAssertTrue(entry.waitForExistence(timeout: 2))
-        entry.tap()
-
-        let toggle = app.switches["on-demand-keep-alive"]
+        let toggle = app.switches["system-on-demand-reconnect"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 2))
         XCTAssertEqual(toggle.value as? String, "0")
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
@@ -905,26 +895,24 @@ final class HomeViewUITests: XCTestCase {
             object: toggle
         )
         XCTAssertEqual(XCTWaiter.wait(for: [enabledExpectation], timeout: 2), .completed)
-        let status = app.staticTexts["on-demand-detail-status"]
+        let status = app.staticTexts["system-on-demand-status"]
         XCTAssertTrue(status.waitForExistence(timeout: 2))
-        XCTAssertTrue(status.label.contains("等待系统接管"))
+        XCTAssertTrue(status.label.contains("待连接验收"))
 
         app.terminate()
         let relaunched = launchApp(reset: false)
         relaunched.tabBars.buttons["设置"].tap()
-        XCTAssertTrue(relaunched.buttons["settings-on-demand"].waitForExistence(timeout: 2))
-        relaunched.buttons["settings-on-demand"].tap()
-        XCTAssertTrue(relaunched.switches["on-demand-keep-alive"].waitForExistence(timeout: 2))
-        XCTAssertEqual(relaunched.switches["on-demand-keep-alive"].value as? String, "1")
-        let restoredStatus = relaunched.staticTexts["on-demand-detail-status"]
+        XCTAssertTrue(relaunched.switches["system-on-demand-reconnect"].waitForExistence(timeout: 2))
+        XCTAssertEqual(relaunched.switches["system-on-demand-reconnect"].value as? String, "1")
+        let restoredStatus = relaunched.staticTexts["system-on-demand-status"]
         XCTAssertTrue(restoredStatus.waitForExistence(timeout: 2))
-        XCTAssertTrue(restoredStatus.label.contains("等待系统接管"))
+        XCTAssertTrue(restoredStatus.label.contains("待连接验收"))
 
         relaunched.tabBars.buttons["首页"].tap()
         relaunched.buttons["连接"].tap()
         XCTAssertTrue(relaunched.staticTexts["已连接"].waitForExistence(timeout: 4))
         relaunched.tabBars.buttons["设置"].tap()
-        let activeStatus = relaunched.staticTexts["on-demand-detail-status"]
+        let activeStatus = relaunched.staticTexts["system-on-demand-status"]
         XCTAssertTrue(activeStatus.waitForExistence(timeout: 2))
         XCTAssertTrue(activeStatus.label.contains("系统已启用"))
     }

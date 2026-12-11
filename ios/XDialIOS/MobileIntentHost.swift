@@ -22,6 +22,15 @@ enum MobileAppRuntime {
             policy.placeMatch = LocationScenarios.shared.match
             return policy
         }
+        // 哪些 Wi-Fi 不需要 VPN：跟着「自动」开关和各场景的设置走，写进系统按需规则。
+        state.wifiVPNPolicyProvider = { profile in
+            WiFiVPNPolicy.make(
+                profile: profile,
+                modes: WiFiVPNModes.load(),
+                automatic: ScenarioAutoPilot.isAutoEnabled
+            )
+        }
+        state.updateWiFiVPNPolicy()
         scenarioStateObserver = DarwinNotificationObserver(
             name: TunnelScenarioStateStore.changedNotification
         ) {
@@ -46,6 +55,7 @@ enum MobileAppRuntime {
         if shouldResetUITesting {
             _ = persistence.clearForTesting()
             UserDefaults.standard.removeObject(forKey: "xdial.auto-scenario")
+            UserDefaults.standard.removeObject(forKey: WiFiVPNModes.key)
             UserDefaults.standard.removeObject(forKey: ConnectionActivityController.preferenceKey)
             UserDefaults.standard.removeObject(forKey: ConnectionActivityController.backgroundSpeedKey)
         }
@@ -96,7 +106,7 @@ final class MobileIntentHost: XDialIntentHosting {
     func connect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
         await waitWhileBusy(timeout: .seconds(10))
-        if app.hasFormalTunnel { return }
+        if app.hasFormalTunnel || app.onDemandStandby { return }
         guard app.dataUseNoticeAccepted else {
             throw XDialIntentError.failed(app.tr(
                 "请先打开 XDial，阅读并确认数据使用说明后再连接。",
@@ -124,18 +134,20 @@ final class MobileIntentHost: XDialIntentHosting {
         let settled = await waitForStatus(timeout: .seconds(25)) {
             ["connected", "action-required", "disconnected"].contains($0)
         }
-        if settled == "disconnected" { throw connectionFailure() }
+        if settled == "disconnected" {
+            if await settlesIntoStandby() { return }
+            throw connectionFailure()
+        }
         // 超时仍在连接或验收中时不判失败：系统开关已显示进行中，结果由主 App 继续收敛。
     }
 
     func disconnect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
-        if app.hasFormalTunnel || app.waitingForNetwork || app.onDemandStandby
+        // 等网络或在不需要 VPN 的 Wi-Fi 上待命时，断开就是取消系统接管。
+        if app.hasFormalTunnel || app.waitingForNetwork
             || app.engine.status == "connecting" || app.engine.status == "reconnecting" {
             app.disconnect()
-            _ = await waitForStatus(timeout: .seconds(10)) {
-                $0 == "disconnected" && !app.waitingForNetwork && !app.onDemandStandby
-            }
+            _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }
         } else if app.tailscaleSetupLineID != nil {
             await withCheckedContinuation { continuation in
                 app.finishTailscaleSetup { continuation.resume() }
@@ -174,6 +186,16 @@ final class MobileIntentHost: XDialIntentHosting {
 
     private func waitWhileBusy(timeout: Duration) async {
         _ = await waitForStatus(timeout: timeout) { _ in !self.app.isBusy }
+    }
+
+    /// 连着不需要 VPN 的 Wi-Fi 时，连接请求交给系统待命：VPN 按规则保持断开，离开后自动连接，不算失败。
+    private func settlesIntoStandby() async -> Bool {
+        guard app.engine.lastError == nil else { return false }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !app.onDemandStandby, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return app.onDemandStandby
     }
 
     /// 轮询 MainActor 上的引擎状态直到满足条件或超时，返回最后观察到的状态。

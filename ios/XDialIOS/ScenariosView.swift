@@ -112,6 +112,7 @@ struct ScenarioAddMenu: View {
 private struct ScenarioDetailView: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(ScenarioAutoPilot.autoEnabledKey) private var autoScenario = true
     let scenarioID: String
 
     var body: some View {
@@ -137,15 +138,22 @@ private struct ScenarioDetailView: View {
                         placeholder: app.tr("Wi-Fi 名称", "Wi-Fi names"),
                         names: scenarioBinding(index, \.matchSSIDs)
                     )
+                    .disabled(app.hasActiveTunnel || app.isBusy)
+                    if !app.profile.scenarios[index].matchSSIDs.isEmpty {
+                        // 不属于配置本身，连接时也能改；系统接管时立即按新设置断开或连上。
+                        Picker(app.tr("在这些 Wi-Fi 上", "On these Wi-Fi networks"), selection: wifiVPNMode) {
+                            Text(app.tr("自动", "Automatic")).tag(WiFiVPNMode.auto)
+                            Text(app.tr("断开 VPN", "Turn VPN Off")).tag(WiFiVPNMode.off)
+                            Text(app.tr("保持连接", "Keep VPN On")).tag(WiFiVPNMode.keep)
+                        }
+                        .disabled(app.isBusy)
+                        .accessibilityIdentifier("scenario-wifi-vpn-mode")
+                    }
                 } header: {
                     Text(app.tr("自动选择", "Auto Select"))
                 } footer: {
-                    Text(app.tr(
-                        "连上这些 Wi-Fi 时自动用这个场景。多个名称用逗号隔开，大小写要和 Wi-Fi 名称一致。",
-                        "Use this scenario automatically on these Wi-Fi networks. Separate names with commas; names are case-sensitive."
-                    ))
+                    Text(autoSelectFooter(index))
                 }
-                .disabled(app.hasActiveTunnel || app.isBusy)
 
                 Section {
                     if app.profile.ruleSets.isEmpty {
@@ -268,6 +276,44 @@ private struct ScenarioDetailView: View {
 
     private var scenarioIndex: Int? {
         app.profile.scenarios.firstIndex { $0.id == scenarioID }
+    }
+
+    private var wifiVPNMode: Binding<WiFiVPNMode> {
+        Binding(
+            get: { WiFiVPNModes.mode(for: scenarioID) },
+            set: { app.setWiFiVPNMode($0, for: scenarioID) }
+        )
+    }
+
+    /// 说明登记 Wi-Fi 的作用，以及在这些 Wi-Fi 上 VPN 会怎样。
+    private func autoSelectFooter(_ index: Int) -> String {
+        let basics = app.tr(
+            "连上这些 Wi-Fi 时自动用这个场景。多个名称用逗号隔开，大小写要和 Wi-Fi 名称一致。",
+            "Use this scenario automatically on these Wi-Fi networks. Separate names with commas; names are case-sensitive."
+        )
+        guard !app.profile.scenarios[index].matchSSIDs.isEmpty else { return basics }
+        let mode = WiFiVPNModes.mode(for: scenarioID)
+        let directOnly = app.wifiVPNPolicy.scenario(scenarioID)?.directOnly ?? false
+        let effect: String
+        if mode == .keep || (mode == .auto && !directOnly) {
+            effect = mode == .auto
+                ? app.tr("这个场景有走 VPN 的规则，在这些 Wi-Fi 上保持连接。",
+                         "This scenario routes some traffic through the VPN, so it stays on on these Wi-Fi networks.")
+                : app.tr("在这些 Wi-Fi 上保持 VPN 连接。", "The VPN stays on on these Wi-Fi networks.")
+        } else if !autoScenario {
+            effect = app.tr("在这些 Wi-Fi 上断开 VPN 需要打开首页的「自动」。",
+                            "Turn on Auto on the home screen to turn the VPN off on these Wi-Fi networks.")
+        } else if !app.systemOnDemandEnabled {
+            effect = app.tr("在这些 Wi-Fi 上断开 VPN 需要打开设置里的「换网络后自动连回」。",
+                            "Turn on “Reconnect when the network changes” in Settings to turn the VPN off on these Wi-Fi networks.")
+        } else {
+            effect = mode == .auto
+                ? app.tr("这个场景全部直连，连着这些 Wi-Fi 时断开 VPN，离开后自动连接。",
+                         "Everything in this scenario goes direct, so the VPN turns off on these Wi-Fi networks and reconnects when you leave.")
+                : app.tr("连着这些 Wi-Fi 时断开 VPN，离开后自动连接。",
+                         "The VPN turns off on these Wi-Fi networks and reconnects when you leave.")
+        }
+        return basics + "\n\n" + effect
     }
 
     private func scenarioBinding<T>(_ index: Int, _ keyPath: WritableKeyPath<Scenario, T>) -> Binding<T> {

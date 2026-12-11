@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import Libbox
-import Network
 import Security
 import UIKit
 // NetworkExtension 的类型(NETunnelProviderManager 等)还没有做 Sendable 审计,
@@ -823,13 +822,15 @@ enum ProbeFailureReconnectPolicy {
 }
 
 enum SystemOnDemandReconnectPolicy {
+    /// 平时等隧道连上后才交给系统接管。在不需要 VPN 的 Wi-Fi 上待命时隧道本来就不运行，
+    /// 有启动包即可恢复接管（例如 Tailscale 设置结束后）。
     static func shouldArm(
         userEnabled: Bool,
         tunnelReady: Bool,
         hasStartEnvelope: Bool,
-        allowDisconnectedArm: Bool = false
+        holdsOffOnWiFi: Bool = false
     ) -> Bool {
-        userEnabled && (tunnelReady || allowDisconnectedArm) && hasStartEnvelope
+        userEnabled && (tunnelReady || holdsOffOnWiFi) && hasStartEnvelope
     }
 
     static func shouldSuspendActiveProfile(
@@ -1117,14 +1118,6 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var activeStartAttemptID: String?
     private(set) var activeAcceptancePlan: TunnelAcceptancePlan?
     private var systemOnDemandRequested = false
-    private var onDemandConfiguration: OnDemandConfiguration = .defaultKeepAlive
-    private var onDemandArmGeneration = 0
-    #if os(iOS)
-    /// 查询当前物理接口类型与精确 Wi-Fi SSID，供所有连接入口在启动时评估是否命中按需断开规则。
-    var onDemandNetworkProbe: @Sendable () async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) = {
-        await TunnelManager.probeCurrentNetworkForOnDemand()
-    }
-    #endif
     #if os(iOS)
     private var systemOnDemandPreferencesLoaded = false
     private var appAutoReconnectEnabled = true
@@ -1132,6 +1125,12 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var providerFailureNotice: ProviderFailureNoticeIncident?
     private var reconnectScenarioName = ""
     private var noticeStopRequested = false
+    /// 场景设成不需要 VPN 的 Wi-Fi。系统按需规则在这些 Wi-Fi 上让 VPN 保持断开，离开后照常连接。
+    private(set) var onDemandDisconnectSSIDs: [String] = []
+    /// 读当前 Wi-Fi 名称；测试里替换。
+    var currentWiFiSSID: @Sendable () async -> String? = { await NetworkProbe.currentSSID() }
+    /// 本次手动连接开始时读到的 Wi-Fi，和生成配置同时进行。
+    private var startWiFiProbe: (operationID: UUID, task: Task<String?, Never>)?
     #endif
     private var systemOnDemandSuspendedForSetup = false
     private var onDemandSaveID: UUID?
@@ -1407,7 +1406,6 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     func removeProfile(completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
-        onDemandArmGeneration &+= 1
         #if os(iOS)
         discardReconnectNotice()
         #endif
@@ -1532,185 +1530,19 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     #endif
 
     func setSystemOnDemandEnabled(_ enabled: Bool) {
-        var next = onDemandConfiguration
-        if enabled {
-            if !next.isEffectiveOnDemandEnabled {
-                next.keepAlive = true
-            }
-        } else {
-            next.keepAlive = false
-            next.onDemandEnabled = false
-        }
-        setSystemOnDemandConfiguration(next)
-    }
-
-    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration) {
-        let previous = onDemandConfiguration
-        onDemandConfiguration = configuration
-        let enabled = configuration.isEffectiveOnDemandEnabled
         systemOnDemandRequested = enabled
         if enabled {
             guard !systemOnDemandSuspendedForSetup else {
                 systemOnDemandState = .pending
                 return
             }
-            if systemOnDemandActive {
-                if previous != configuration, let manager {
-                    enableSystemOnDemand(manager)
-                }
-                return
+            if !systemOnDemandActive {
+                systemOnDemandState = .pending
             }
-            systemOnDemandState = .pending
             armSystemOnDemandIfReady()
         } else {
-            onDemandArmGeneration &+= 1
             systemOnDemandState = .disabled
             suspendSystemOnDemand(clearEnvelope: true) {}
-        }
-    }
-
-    func armOnDemandWithProfile(
-        profile: Profile,
-        anyConnect: AnyConnectCredentials?,
-        completion: @escaping @Sendable (Result<Void, Error>) -> Void
-    ) {
-        guard onDemandConfiguration.isEffectiveOnDemandEnabled,
-              !systemOnDemandSuspendedForSetup else {
-            completion(.success(()))
-            return
-        }
-        guard !startOperationState.hasPendingOperation else {
-            completion(.success(()))
-            return
-        }
-        guard UserDefaults(suiteName: kAppGroupIdentifier) != nil else {
-            completion(.failure(NSError(domain: "XDial", code: -2,
-                userInfo: [NSLocalizedDescriptionKey: "App Group UserDefaults 不可用(\(kAppGroupIdentifier))"])))
-            return
-        }
-        let basePath = XDialIdentity.sharedWritableContainerURL(appGroup: kAppGroupIdentifier)?.path ?? ""
-        let profileJSON: String
-        let allowInsecure: Bool
-        let acceptancePlan: TunnelAcceptancePlan
-        do {
-            if let anyConnect {
-                allowInsecure = try selectedAnyConnectLine(
-                    in: profile,
-                    credentials: anyConnect
-                ).allowInsecure
-            } else {
-                allowInsecure = false
-            }
-            let data = try JSONEncoder().encode(profile)
-            guard let json = String(data: data, encoding: .utf8) else {
-                throw NSError(domain: "XDial", code: -3, userInfo: [NSLocalizedDescriptionKey: "profile JSON 编码失败(非 UTF8)"])
-            }
-            profileJSON = json
-            acceptancePlan = try TunnelAcceptancePlan.make(
-                profile: profile,
-                profileJSON: json,
-                anyConnect: anyConnect
-            )
-        } catch {
-            completion(.failure(error))
-            return
-        }
-
-        let seeded = BundledRuleSets.seedCache(for: profile, basePath: basePath)
-        if !seeded.isEmpty {
-            appLog("armOnDemand: seeded bundled rule sets \(seeded.joined(separator: ","))")
-        }
-
-        onDemandArmGeneration &+= 1
-        let generation = onDemandArmGeneration
-        let server = anyConnect?.server ?? ""
-        let scenarioID = profile.activeScenarioID
-        let scenarioName = profile.scenarios.first { $0.id == scenarioID }?.name ?? ""
-        let owner = UncheckedBox(value: self)
-        Self.configGenerationQueue.submit {
-            let outcome = Self.generateStartSession(
-                profileJSON: profileJSON,
-                server: server,
-                basePath: basePath,
-                scenarioID: scenarioID,
-                scenarioName: scenarioName
-            )
-            let outcomeBox = UncheckedBox(value: outcome)
-            Task { @MainActor in
-                let manager = owner.value
-                guard manager.onDemandArmGeneration == generation,
-                      manager.onDemandConfiguration.isEffectiveOnDemandEnabled,
-                      !manager.systemOnDemandSuspendedForSetup,
-                      !manager.startOperationState.hasPendingOperation else {
-                    completion(.success(()))
-                    return
-                }
-                switch outcomeBox.value {
-                case .failure(let error):
-                    completion(.failure(error))
-                case .success(let session):
-                    guard let planData = try? JSONEncoder().encode(acceptancePlan),
-                          let planJSON = String(data: planData, encoding: .utf8) else {
-                        completion(.failure(NSError(domain: "XDial", code: -5,
-                            userInfo: [NSLocalizedDescriptionKey: "连接验收计划编码失败"])))
-                        return
-                    }
-                    var parameters = [
-                        "acceptance_plan": planJSON,
-                        "allow_insecure": allowInsecure ? "true" : "false",
-                    ]
-                    if let anyConnect {
-                        parameters["server"] = anyConnect.server
-                        parameters["username"] = anyConnect.username
-                        parameters["password"] = anyConnect.password
-                    }
-                    parameters.merge(session.parameters) { current, _ in current }
-                    let envelope = OnDemandStartEnvelope(
-                        transport: anyConnect == nil ? "standalone" : "anyconnect",
-                        parameters: parameters,
-                        configJSON: session.configJSON
-                    )
-                    manager.activeAcceptancePlan = acceptancePlan
-                    manager.pendingOnDemandEnvelope = envelope
-                    let keychainStatus = OnDemandStartEnvelopeStore.save(envelope)
-                    guard keychainStatus == errSecSuccess else {
-                        let message = "无法安全保存系统级按需重连启动包"
-                        manager.systemOnDemandActive = false
-                        manager.systemOnDemandState = .failed(message)
-                        manager.recordTimeline("on_demand.failed", result: .failed, detail: "keychain=\(keychainStatus)")
-                        completion(.failure(NSError(domain: "XDial", code: Int(keychainStatus),
-                            userInfo: [NSLocalizedDescriptionKey: message])))
-                        return
-                    }
-                    if let existing = manager.manager {
-                        manager.enableSystemOnDemand(existing)
-                        completion(.success(()))
-                    } else {
-                        manager.ensureConfigured(
-                            serverAddress: anyConnect?.server ?? "XDial",
-                            armGeneration: generation
-                        ) { result in
-                            Task { @MainActor in
-                                guard manager.onDemandArmGeneration == generation,
-                                      manager.onDemandConfiguration.isEffectiveOnDemandEnabled,
-                                      !manager.systemOnDemandSuspendedForSetup else {
-                                    completion(.success(()))
-                                    return
-                                }
-                                switch result {
-                                case .failure(let error):
-                                    completion(.failure(error))
-                                case .success:
-                                    if let loaded = manager.manager {
-                                        manager.enableSystemOnDemand(loaded)
-                                    }
-                                    completion(.success(()))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1731,123 +1563,77 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
     }
 
-    static func resolveAllowSystemOnDemand(
-        requested: Bool,
-        configuration: OnDemandConfiguration,
-        interface: OnDemandConfiguration.NetworkInterfaceKind,
-        ssid: String?
-    ) -> Bool {
-        guard requested else { return false }
-        return !configuration.matchesDisconnectRule(interface: interface, ssid: ssid)
-    }
-
     #if os(iOS)
-    static func probeCurrentNetworkForOnDemand() async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) {
-        async let interfaceKind = currentPhysicalInterfaceKind()
-        async let ssid = currentExactWiFiSSID()
-        return await (interfaceKind, ssid)
+    /// 换成新的「不需要 VPN 的 Wi-Fi」名单。系统已经接管时立刻改写规则：正连着其中某个 Wi-Fi
+    /// 的话系统会断开 VPN，离开后再连上。手动连接进行中不改，等它开启接管时自然用上新名单。
+    func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
+        guard ssids != onDemandDisconnectSSIDs else { return }
+        onDemandDisconnectSSIDs = ssids
+        guard let manager, systemOnDemandRequested, !systemOnDemandSuspendedForSetup,
+              systemOnDemandActive || onDemandSaveID != nil,
+              !startOperationState.hasPendingOperation else { return }
+        enableSystemOnDemand(manager)
     }
 
-    static func resolveFakeNetworkForOnDemand() async -> (OnDemandConfiguration.NetworkInterfaceKind, String?) {
-        await probeCurrentNetworkForOnDemand()
-    }
-
-    private static func currentPhysicalInterfaceKind() async -> OnDemandConfiguration.NetworkInterfaceKind {
-        await withCheckedContinuation { continuation in
-            let oneShot = OneShotContinuation<OnDemandConfiguration.NetworkInterfaceKind>(continuation)
-            let monitor = NWPathMonitor()
-            let queue = DispatchQueue(label: "xdial.ondemand.interface-probe")
-            monitor.pathUpdateHandler = { path in
-                let kind: OnDemandConfiguration.NetworkInterfaceKind
-                if path.usesInterfaceType(.wifi) {
-                    kind = .wifi
-                } else if path.usesInterfaceType(.cellular) {
-                    kind = .cellular
-                } else {
-                    kind = .other
+    /// 最多等两秒读 Wi-Fi 名称；读不到当作不在这些 Wi-Fi 上，照常拨号。
+    nonisolated private static func boundedWiFiSSID(
+        _ read: @escaping @Sendable () async -> String?
+    ) -> Task<String?, Never> {
+        Task {
+            await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                let oneShot = OneShotContinuation<String?>(continuation)
+                Task { oneShot.finish(await read()) }
+                Task {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    oneShot.finish(nil)
                 }
-                monitor.cancel()
-                oneShot.finish(kind)
-            }
-            monitor.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 0.5) {
-                monitor.cancel()
-                oneShot.finish(.other)
             }
         }
     }
 
-    private static func currentExactWiFiSSID() async -> String? {
-        #if targetEnvironment(simulator)
-        let arguments = ProcessInfo.processInfo.arguments
-        if let index = arguments.firstIndex(of: "-XDialFakeSSID"),
-           arguments.indices.contains(index + 1) {
-            let value = arguments[index + 1]
-            return value.isEmpty ? nil : value
-        }
-        return nil
-        #else
-        await withCheckedContinuation { continuation in
-            let oneShot = OneShotContinuation<String?>(continuation)
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
-                oneShot.finish(nil)
-            }
-            NEHotspotNetwork.fetchCurrent { network in
-                oneShot.finish(network?.ssid)
-            }
-        }
-        #endif
+    /// 连着被场景设成不需要 VPN 的 Wi-Fi 时不拨号：保存启动包、开启系统接管，这次连接就到此为止。
+    /// 系统按规则在这里让 VPN 保持断开，换到其他网络时用这个启动包自动连上。
+    /// 读不到 Wi-Fi 或保存失败时返回 false，照常拨号。
+    private func holdsOnVPNOffWiFi(_ operationID: UUID, allowSystemOnDemand: Bool) async -> Bool {
+        guard let probe = startWiFiProbe, probe.operationID == operationID else { return false }
+        startWiFiProbe = nil
+        let ssid = await probe.task.value
+        guard isCurrentStartOperation(operationID), let ssid,
+              onDemandDisconnectSSIDs.contains(ssid),
+              allowSystemOnDemand, systemOnDemandRequested, !systemOnDemandSuspendedForSetup,
+              let envelope = pendingOnDemandEnvelope, let manager,
+              OnDemandStartEnvelopeStore.save(envelope) == errSecSuccess else { return false }
+        recordTimeline("on_demand.held_on_wifi")
+        engine?.suppressNextAutomaticReconnect()
+        engine?.applySystemStatus("disconnected")
+        enableSystemOnDemand(manager)
+        finishStartOperation(operationID, result: .success(()))
+        return true
     }
     #endif
 
-    static func makeSystemOnDemandRules(
-        for configuration: OnDemandConfiguration = .defaultKeepAlive
-    ) -> [NEOnDemandRule] {
-        guard configuration.isEffectiveOnDemandEnabled else { return [] }
-        if configuration.keepAlive {
-            let connect = NEOnDemandRuleConnect()
-            connect.interfaceTypeMatch = .any
-            return [connect]
-        }
-        #if os(iOS)
+    /// 系统按需规则按顺序匹配：在不需要 VPN 的 Wi-Fi 上保持断开，其余网络一律连接。
+    static func makeSystemOnDemandRules(disconnectSSIDs: [String] = []) -> [NEOnDemandRule] {
         var rules: [NEOnDemandRule] = []
-        if configuration.wifiEnabled {
-            let excluded = configuration.normalizedExcludedSSIDs
-            if !excluded.isEmpty {
-                let disconnectExcluded = NEOnDemandRuleDisconnect()
-                disconnectExcluded.interfaceTypeMatch = .wiFi
-                disconnectExcluded.ssidMatch = excluded
-                rules.append(disconnectExcluded)
-            }
-            let connectWiFi = NEOnDemandRuleConnect()
-            connectWiFi.interfaceTypeMatch = .wiFi
-            rules.append(connectWiFi)
-        } else {
-            let included = configuration.normalizedIncludedSSIDs
-            if !included.isEmpty {
-                let connectIncluded = NEOnDemandRuleConnect()
-                connectIncluded.interfaceTypeMatch = .wiFi
-                connectIncluded.ssidMatch = included
-                rules.append(connectIncluded)
-            }
-            let disconnectWiFi = NEOnDemandRuleDisconnect()
-            disconnectWiFi.interfaceTypeMatch = .wiFi
-            rules.append(disconnectWiFi)
+        #if os(iOS)
+        if !disconnectSSIDs.isEmpty {
+            let disconnect = NEOnDemandRuleDisconnect()
+            disconnect.interfaceTypeMatch = .wiFi
+            disconnect.ssidMatch = disconnectSSIDs
+            rules.append(disconnect)
         }
-        if configuration.cellularEnabled {
-            let connectCellular = NEOnDemandRuleConnect()
-            connectCellular.interfaceTypeMatch = .cellular
-            rules.append(connectCellular)
-        } else {
-            let disconnectCellular = NEOnDemandRuleDisconnect()
-            disconnectCellular.interfaceTypeMatch = .cellular
-            rules.append(disconnectCellular)
-        }
-        return rules
-        #else
+        #endif
         let connect = NEOnDemandRuleConnect()
         connect.interfaceTypeMatch = .any
-        return [connect]
+        rules.append(connect)
+        return rules
+    }
+
+    private var systemOnDemandRules: [NEOnDemandRule] {
+        #if os(iOS)
+        Self.makeSystemOnDemandRules(disconnectSSIDs: onDemandDisconnectSSIDs)
+        #else
+        Self.makeSystemOnDemandRules()
         #endif
     }
 
@@ -1923,11 +1709,16 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             envelope = nil
         }
         let tunnelReady = manager.connection.status == .connected
+        #if os(iOS)
+        let holdsOffOnWiFi = !onDemandDisconnectSSIDs.isEmpty && !startOperationState.hasPendingOperation
+        #else
+        let holdsOffOnWiFi = false
+        #endif
         guard SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: systemOnDemandRequested,
             tunnelReady: tunnelReady,
             hasStartEnvelope: envelope?.isValid == true,
-            allowDisconnectedArm: onDemandConfiguration.usesNetworkRules
+            holdsOffOnWiFi: holdsOffOnWiFi
         ), let envelope else {
             return
         }
@@ -1951,7 +1742,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         let saveID = UUID()
         onDemandSaveID = saveID
         recordTimeline("on_demand.enabling")
-        manager.onDemandRules = Self.makeSystemOnDemandRules(for: onDemandConfiguration)
+        manager.onDemandRules = systemOnDemandRules
         manager.isOnDemandEnabled = true
         manager.saveToPreferences { [weak self] error in
             let box = UncheckedBox(value: error)
@@ -2048,11 +1839,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     func ensureConfigured(
         serverAddress: String,
         operationID: UUID? = nil,
-        armGeneration: Int? = nil,
         completion: (@Sendable (Result<Void, Error>) -> Void)? = nil
     ) {
-        guard isCurrentStartOperation(operationID),
-              armGeneration == nil || armGeneration == onDemandArmGeneration else { return }
+        guard isCurrentStartOperation(operationID) else { return }
         let mgr = manager ?? NETunnelProviderManager()
 
         let proto = NETunnelProviderProtocol()
@@ -2073,7 +1862,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         mgr.isEnabled = true
         // 手动启动期间先暂停系统接管，避免保存配置与携带一次性 options 的
         // startVPNTunnel 之间被系统抢先冷启动。
-        mgr.onDemandRules = Self.makeSystemOnDemandRules(for: onDemandConfiguration)
+        mgr.onDemandRules = systemOnDemandRules
         mgr.isOnDemandEnabled = false
         systemOnDemandActive = false
         systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
@@ -2084,13 +1873,6 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             Task { @MainActor in
                 guard let self else { return }
                 guard self.isCurrentStartOperation(operationID) else { return }
-                if let armGeneration, armGeneration != self.onDemandArmGeneration {
-                    if box.value == nil {
-                        mgrBox.value.removeFromPreferences { _ in }
-                    }
-                    completion?(.success(()))
-                    return
-                }
                 if let error = box.value {
                     appLog("TunnelManager.save: error \(error.localizedDescription)")
                     completion?(.failure(error))
@@ -3142,12 +2924,18 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                       origin: ConnectionTimeline.StartOrigin,
                       completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let operationID = beginStartOperation(completion: completion)
-        onDemandArmGeneration &+= 1
         #if os(iOS)
         if origin != .autoRetry {
             discardReconnectNotice()
         }
         noticeStopRequested = false
+        // 连着不需要 VPN 的 Wi-Fi 时不拨号，改由系统待命（见 holdsOnVPNOffWiFi）。
+        // 读 Wi-Fi 名称和生成配置同时进行，不拖慢连接。
+        startWiFiProbe = nil
+        if allowSystemOnDemand, systemOnDemandRequested, !systemOnDemandSuspendedForSetup,
+           !onDemandDisconnectSSIDs.isEmpty {
+            startWiFiProbe = (operationID, Self.boundedWiFiSSID(currentWiFiSSID))
+        }
         #endif
         activeStartAllowsSystemOnDemand = allowSystemOnDemand
         let sessionID = UUID().uuidString
@@ -3230,29 +3018,13 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     manager.finishStartOperation(operationID, result: .failure(error))
                 case .success(let session):
                     manager.recordTimeline("config_generated", result: .ok, ms: generationMS)
-                    var effectiveAllowSystemOnDemand = allowSystemOnDemand
-                    #if os(iOS)
-                    if allowSystemOnDemand,
-                       manager.onDemandConfiguration.usesNetworkRules,
-                       manager.onDemandConfiguration.isEffectiveOnDemandEnabled {
-                        let (interface, ssid) = await manager.onDemandNetworkProbe()
-                        guard manager.isCurrentStartOperation(operationID) else { return }
-                        effectiveAllowSystemOnDemand = Self.resolveAllowSystemOnDemand(
-                            requested: allowSystemOnDemand,
-                            configuration: manager.onDemandConfiguration,
-                            interface: interface,
-                            ssid: ssid
-                        )
-                    }
-                    #endif
-                    manager.activeStartAllowsSystemOnDemand = effectiveAllowSystemOnDemand
                     manager.startPreparedTunnel(
                         operationID: operationID,
                         configJSON: session.configJSON,
                         switchParameters: session.parameters,
                         allowInsecure: allowInsecure,
                         anyConnect: anyConnect,
-                        allowSystemOnDemand: effectiveAllowSystemOnDemand
+                        allowSystemOnDemand: allowSystemOnDemand
                     )
                 }
             }
@@ -3437,6 +3209,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                     self.engine?.applySystemStatus("disconnected")
                     self.finishStartOperation(operationID, result: .failure(error))
                 case .success:
+                    #if os(iOS)
+                    if await self.holdsOnVPNOffWiFi(operationID, allowSystemOnDemand: allowSystemOnDemand) { return }
+                    guard self.isCurrentStartOperation(operationID) else { return }
+                    #endif
                     var savedForNetworkRecovery = false
                     do {
                         guard self.isCurrentStartOperation(operationID) else { return }
@@ -3633,6 +3409,38 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         return catalog.revision
     }
 
+    /// 系统接管、隧道没在运行（等网络恢复，或在不需要 VPN 的 Wi-Fi 上待命）时，按最新配置重建场景目录，
+    /// 再把系统冷启动要用的启动包换成当前场景的新包。期间系统开始连接、用户断开或发起了连接就作罢。
+    func refreshHeldStartPackages(
+        inputs: [ScenarioCatalogInput],
+        activeScenarioID: String,
+        policy: ScenarioAutoPolicy
+    ) async -> Bool {
+        guard holdsSystemStartPackage,
+              await rebuildScenarioCatalog(inputs: inputs, policy: policy, keepingOthers: false) != nil,
+              holdsSystemStartPackage,
+              case .available(let catalog) = ScenarioSwitchCatalogStore.load(),
+              let data = catalog.entries[activeScenarioID],
+              let envelope = try? JSONDecoder().decode(OnDemandStartEnvelope.self, from: data),
+              envelope.isValid,
+              OnDemandStartEnvelopeStore.save(envelope) == errSecSuccess else { return false }
+        pendingOnDemandEnvelope = envelope
+        if let rawPlan = envelope.parameters["acceptance_plan"],
+           let plan = try? JSONDecoder().decode(TunnelAcceptancePlan.self, from: Data(rawPlan.utf8)) {
+            activeAcceptancePlan = plan
+        }
+        recordTimeline("on_demand.start_package_refreshed")
+        appLog("TunnelManager.onDemand: start package refreshed")
+        return true
+    }
+
+    /// 系统接管中、隧道没在运行，也没有手动连接在进行。
+    private var holdsSystemStartPackage: Bool {
+        systemOnDemandActive && systemOnDemandRequested && !systemOnDemandSuspendedForSetup
+            && !startOperationState.hasPendingOperation
+            && manager?.connection.status == .disconnected
+    }
+
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool {
         scenarioCatalogBuildState.update(policy: policy)
         guard case .available(var catalog) = ScenarioSwitchCatalogStore.load() else { return false }
@@ -3775,7 +3583,6 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
     /// 停止系统级隧道。manager/connection 不可用时静默返回(语义等价「本来就没在跑」)。
     func stopTunnel() {
-        onDemandArmGeneration &+= 1
         let cancelledCompletion = startOperationState.cancel()
         activeStartAttemptID = nil
         startWatchdogTask?.cancel()
@@ -3787,12 +3594,17 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         clearPendingAppUpdateRecovery()
         let connection = manager?.connection
         #if os(iOS)
+        startWiFiProbe = nil
         // 用户断开后不再有扩展使用场景目录；下次连接会重建。
         scenarioCatalogBuildState.clear()
         ScenarioSwitchCatalogStore.clear()
         #endif
-        stopAfterSuspendingOnDemand {
+        stopAfterSuspendingOnDemand { [weak self] in
             connection?.stopVPNTunnel()
+            // 待命或等网络时隧道本来就没运行，系统不会再发状态通知；直接归位，免得停在「正在断开」。
+            if connection == nil || connection?.status == .disconnected || connection?.status == .invalid {
+                self?.applyConnectionStatus()
+            }
         }
         cancelledCompletion?(.failure(CancellationError()))
     }

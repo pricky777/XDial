@@ -1,0 +1,81 @@
+package mobile
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/kafeifei/xdial/core/config"
+)
+
+// What a scenario does to the VPN on its registered Wi-Fi networks. Auto turns
+// the VPN off only when every route of the scenario is Direct.
+const (
+	WiFiVPNAuto = "auto"
+	WiFiVPNOff  = "off"
+	WiFiVPNKeep = "keep"
+)
+
+type wifiVPNScenario struct {
+	ID         string   `json:"id"`
+	Mode       string   `json:"mode"`
+	WiFi       []string `json:"wifi"`
+	DirectOnly bool     `json:"direct_only"`
+	VPNOff     bool     `json:"vpn_off"`
+}
+
+type wifiVPNPolicy struct {
+	DisconnectSSIDs []string          `json:"disconnect_ssids"`
+	Scenarios       []wifiVPNScenario `json:"scenarios"`
+}
+
+// WiFiVPNPolicy lists the Wi-Fi networks on which the system should keep the
+// VPN disconnected, plus each scenario's Wi-Fi names and reasoning for the
+// editor. modesJSON maps scenario IDs to auto/off/keep; missing or unknown
+// modes mean auto. A Wi-Fi name belongs to the first scenario that lists it, as
+// in PickScenario. With automatic selection off the scenario no longer follows
+// the Wi-Fi, so no network turns the VPN off.
+func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool) (string, error) {
+	profile, err := config.ParseRuntimeProfile([]byte(profileJSON))
+	if err != nil {
+		return "", fmt.Errorf("invalid profile")
+	}
+	modes := map[string]string{}
+	if strings.TrimSpace(modesJSON) != "" {
+		if err = json.Unmarshal([]byte(modesJSON), &modes); err != nil {
+			return "", fmt.Errorf("invalid Wi-Fi VPN modes")
+		}
+	}
+	policy := wifiVPNPolicy{DisconnectSSIDs: []string{}, Scenarios: []wifiVPNScenario{}}
+	claimed := map[string]bool{}
+	for index := range profile.Scenarios {
+		scenario := &profile.Scenarios[index]
+		mode := modes[scenario.ID]
+		if mode != WiFiVPNOff && mode != WiFiVPNKeep {
+			mode = WiFiVPNAuto
+		}
+		owned := []string{}
+		for _, name := range scenario.MatchSSIDs {
+			name = strings.TrimSpace(name)
+			if name == "" || claimed[name] {
+				continue
+			}
+			claimed[name] = true
+			owned = append(owned, name)
+		}
+		entry := wifiVPNScenario{
+			ID:         scenario.ID,
+			Mode:       mode,
+			WiFi:       owned,
+			DirectOnly: config.ScenarioRoutesOnlyDirect(profile, scenario),
+		}
+		entry.VPNOff = automatic && len(owned) > 0 &&
+			(mode == WiFiVPNOff || (mode == WiFiVPNAuto && entry.DirectOnly))
+		if entry.VPNOff {
+			policy.DisconnectSSIDs = append(policy.DisconnectSSIDs, owned...)
+		}
+		policy.Scenarios = append(policy.Scenarios, entry)
+	}
+	data, err := json.Marshal(policy)
+	return string(data), err
+}

@@ -262,18 +262,12 @@ protocol TunnelManaging: AnyObject {
                       completion: @escaping @Sendable (Result<Void, Error>) -> Void)
     /// 保存用户的系统级重连意图。手动启动提交成功且安全启动包可用后由系统接管。
     func setSystemOnDemandEnabled(_ enabled: Bool)
-    /// 保存完整的系统级按需连接配置（保持运行 / 按网络类型与 SSID 自动启停）。
-    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration)
-    /// 未连接状态下为规则型按需连接准备启动包并向系统注册按需规则（例如在排除的 Wi-Fi 下开启按需）。
-    func armOnDemandWithProfile(
-        profile: Profile,
-        anyConnect: AnyConnectCredentials?,
-        completion: @escaping @Sendable (Result<Void, Error>) -> Void
-    )
     func setAppAutoReconnectEnabled(_ enabled: Bool)
     #if os(iOS)
     func foregroundReconnectScheduled()
     func cancelReconnectNoticeRecovery()
+    /// 场景设成不需要 VPN 的 Wi-Fi。系统接管时在这些 Wi-Fi 上让 VPN 保持断开，离开后自动连接。
+    func setSystemOnDemandDisconnectSSIDs(_ ssids: [String])
     #endif
     /// Tailscale 独立设置期间临时暂停系统接管。与用户开关不同，这个租约必须保留
     /// 已验收的安全启动包，并在系统偏好确认停用后才回调。
@@ -315,6 +309,12 @@ protocol TunnelManaging: AnyObject {
         policy: ScenarioAutoPolicy,
         keepingOthers: Bool
     ) async -> String?
+    /// 系统接管、隧道没在运行时，按最新配置重建场景目录，并把系统冷启动要用的启动包换成当前场景的新包。
+    func refreshHeldStartPackages(
+        inputs: [ScenarioCatalogInput],
+        activeScenarioID: String,
+        policy: ScenarioAutoPolicy
+    ) async -> Bool
     /// 只更新场景目录里的判断规则（例如关掉「自动」）。目录不存在时返回 false。
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool
     /// 请 VPN 扩展在不断开系统 VPN 的情况下切换到目录里的场景。
@@ -348,20 +348,11 @@ extension TunnelManaging {
     func clearPendingAppUpdateRecovery() {}
 
     func setSystemOnDemandEnabled(_ enabled: Bool) {}
-    func setSystemOnDemandConfiguration(_ configuration: OnDemandConfiguration) {
-        setSystemOnDemandEnabled(configuration.isEffectiveOnDemandEnabled)
-    }
-    func armOnDemandWithProfile(
-        profile: Profile,
-        anyConnect: AnyConnectCredentials?,
-        completion: @escaping @Sendable (Result<Void, Error>) -> Void
-    ) {
-        completion(.success(()))
-    }
     func setAppAutoReconnectEnabled(_ enabled: Bool) {}
     #if os(iOS)
     func foregroundReconnectScheduled() {}
     func cancelReconnectNoticeRecovery() {}
+    func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {}
     #endif
     func recheckDataPath() {}
     func setSystemOnDemandSuspendedForSetup(
@@ -386,6 +377,11 @@ extension TunnelManaging {
         policy: ScenarioAutoPolicy,
         keepingOthers: Bool
     ) async -> String? { nil }
+    func refreshHeldStartPackages(
+        inputs: [ScenarioCatalogInput],
+        activeScenarioID: String,
+        policy: ScenarioAutoPolicy
+    ) async -> Bool { false }
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool { false }
     func requestScenarioSwitch(to scenarioID: String, revision: String, reapply: Bool) async -> ScenarioSwitchReply { .unsupported }
     func requestScenarioEvaluation() async -> ScenarioEvaluationReply { .unsupported }
@@ -472,8 +468,6 @@ struct AppPersistenceContext {
     let autoReconnectKey: String
     let systemOnDemandKey: String
     let tailscaleSetupLineKey: String
-    /// 系统级按需连接的完整规则配置（JSON）。未写入时回退读取旧布尔键 `systemOnDemandKey`。
-    var onDemandConfigurationKey: String { "xdial.system-on-demand-config" }
     /// 已经应用到哪一版预置配置；用来在升级后给老配置补一次新内容。
     var seedRevisionKey: String { "xdial.preset-scenario-version" }
     /// 「打开 XDial 后自动连接」，默认关闭。
@@ -628,85 +622,16 @@ final class AppState: ObservableObject {
     static let platformConnectsAfterFirstCloudConfiguration = false
     #endif
 
-    private var isSyncingOnDemand = false
-    private var standbyOnDemandTask: Task<Void, Never>?
-
-    @Published var onDemandConfiguration: OnDemandConfiguration {
-        didSet {
-            guard !isSyncingOnDemand else { return }
-            let normalized = OnDemandConfiguration(
-                keepAlive: onDemandConfiguration.keepAlive,
-                onDemandEnabled: onDemandConfiguration.onDemandEnabled,
-                wifiEnabled: onDemandConfiguration.wifiEnabled,
-                excludedSSIDs: onDemandConfiguration.excludedSSIDs,
-                includedSSIDs: onDemandConfiguration.includedSSIDs,
-                cellularEnabled: onDemandConfiguration.cellularEnabled
-            )
-            if normalized != onDemandConfiguration {
-                isSyncingOnDemand = true
-                onDemandConfiguration = normalized
-                isSyncingOnDemand = false
-            }
-            if let data = try? JSONEncoder().encode(onDemandConfiguration) {
-                persistence.defaults.set(data, forKey: persistence.onDemandConfigurationKey)
-            }
-            let effective = onDemandConfiguration.isEffectiveOnDemandEnabled
-            persistence.defaults.set(effective, forKey: persistence.systemOnDemandKey)
-            if systemOnDemandEnabled != effective {
-                isSyncingOnDemand = true
-                systemOnDemandEnabled = effective
-                isSyncingOnDemand = false
-            }
-            #if os(iOS)
-            if oldValue != onDemandConfiguration { cloudPreferencesDidChange() }
-            #endif
-            persistence.defaults.synchronize()
-            tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
-            if !effective {
-                standbyOnDemandTask?.cancel()
-                standbyOnDemandTask = nil
-            } else if oldValue != onDemandConfiguration {
-                if hasActiveTunnel && tunnelManager?.systemOnDemandActive != true {
-                    armSystemOnDemandIfPossible()
-                } else if !hasActiveTunnel && onDemandConfiguration.usesNetworkRules {
-                    armSystemOnDemandIfPossible()
-                }
-            }
-        }
-    }
-
     @Published var systemOnDemandEnabled: Bool {
         didSet {
-            guard !isSyncingOnDemand else { return }
             persistence.defaults.set(systemOnDemandEnabled, forKey: persistence.systemOnDemandKey)
-            var next = onDemandConfiguration
-            if systemOnDemandEnabled {
-                if !next.isEffectiveOnDemandEnabled {
-                    next.keepAlive = true
-                }
-            } else {
-                next.keepAlive = false
-                next.onDemandEnabled = false
-            }
-            isSyncingOnDemand = true
-            onDemandConfiguration = next
-            isSyncingOnDemand = false
-            if let data = try? JSONEncoder().encode(onDemandConfiguration) {
-                persistence.defaults.set(data, forKey: persistence.onDemandConfigurationKey)
-            }
             #if os(iOS)
             if oldValue != systemOnDemandEnabled { cloudPreferencesDidChange() }
             #endif
             // 该开关决定系统在主 App 不运行时是否接管连接。切换后可能马上被系统
             // 挂起或终止，必须在调用系统配置前把用户意图同步落盘。
             persistence.defaults.synchronize()
-            tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
-            if !systemOnDemandEnabled {
-                standbyOnDemandTask?.cancel()
-                standbyOnDemandTask = nil
-            } else if hasActiveTunnel && tunnelManager?.systemOnDemandActive != true {
-                armSystemOnDemandIfPossible()
-            }
+            tunnelManager?.setSystemOnDemandEnabled(systemOnDemandEnabled)
         }
     }
     @Published private(set) var systemOnDemandState: SystemOnDemandState = .disabled
@@ -772,6 +697,23 @@ final class AppState: ObservableObject {
 
     /// iOS 主屏提供的自动选场景规则（「自动」开关、各场景登记的 Wi-Fi、打包注入的地区表）。
     var scenarioAutoPolicyProvider: (@MainActor (Profile) -> ScenarioAutoPolicy)?
+    #if os(iOS)
+    /// 哪些 Wi-Fi 不需要 VPN（由「自动」开关和各场景的路由、设置推出），写进系统按需规则。
+    @Published private(set) var wifiVPNPolicy = WiFiVPNPolicy.empty
+    /// 主 App 注入：读「自动」开关和各场景的 Wi-Fi VPN 设置算出规则。
+    var wifiVPNPolicyProvider: (@MainActor (Profile) -> WiFiVPNPolicy)?
+    /// 当前连着的 Wi-Fi。只在有场景设成不需要 VPN 时才去读。
+    @Published private(set) var currentWiFi: String?
+    /// 读当前 Wi-Fi 名称；测试里替换。
+    var currentWiFiSSID: @Sendable () async -> String? = { await NetworkProbe.currentSSID() }
+    private var currentWiFiRefresh: Task<Void, Never>?
+    /// 系统接管时用的启动包和场景目录是按哪份配置生成的；隧道没运行时配置改了就重新生成。
+    private var heldStartProfileData: Data?
+    private var heldStartRefresh: Task<Void, Never>?
+    private var wifiVPNPolicyUpdate: Task<Void, Never>?
+    /// 当前 Wi-Fi 被哪个场景设成不需要 VPN；不是这样的 Wi-Fi 时为空。
+    var vpnOffScenarioID: String? { wifiVPNPolicy.vpnOffScenarioID(onWiFi: currentWiFi) }
+    #endif
     /// 正在运行的 VPN 扩展报告的场景状态（判断经过、建议、最近一次切换）。
     @Published private(set) var tunnelScenarioState: TunnelScenarioState?
     @Published private(set) var isSwitchingScenarioInTunnel = false
@@ -1334,21 +1276,20 @@ final class AppState: ObservableObject {
         }
     }
 
-    var waitingForNetwork: Bool {
-        engine.status == "disconnected"
-            && systemOnDemandState == .active
-            && !onDemandConfiguration.usesNetworkRules
-    }
+    var waitingForNetwork: Bool { engine.status == "disconnected" && systemOnDemandState == .active }
 
+    /// 系统接管中、连着被场景设成不需要 VPN 的 Wi-Fi：VPN 按规则保持断开，离开这个 Wi-Fi 后系统自动连接。
     var onDemandStandby: Bool {
-        engine.status == "disconnected"
-            && systemOnDemandState == .active
-            && onDemandConfiguration.usesNetworkRules
+        #if os(iOS)
+        waitingForNetwork && vpnOffScenarioID != nil
+        #else
+        false
+        #endif
     }
 
     var statusText: String {
+        if onDemandStandby { return tr("不需要 VPN", "VPN Not Needed") }
         if waitingForNetwork { return tr("等待网络恢复…", "Waiting for Network…") }
-        if onDemandStandby { return tr("按需待命", "On-Demand Standby") }
         if tailscaleSetupLineID != nil {
             let name = profile.lines.first(where: { $0.id == tailscaleSetupLineID })?.name
                 ?? "Tailscale"
@@ -1415,24 +1356,18 @@ final class AppState: ObservableObject {
             persistence.defaults.integer(forKey: persistence.dataUseNoticeKey) >= Self.dataUseNoticeVersion
         self.connectOnOpenEnabled = connectOnOpen
         self.openConnectPending = connectOnOpen
-        let initialOnDemandConfig: OnDemandConfiguration
-        if let rawConfig = persistence.defaults.data(forKey: persistence.onDemandConfigurationKey),
-           let decoded = try? JSONDecoder().decode(OnDemandConfiguration.self, from: rawConfig) {
-            initialOnDemandConfig = decoded
-        } else {
-            let legacyEnabled = persistence.defaults.object(
-                forKey: persistence.systemOnDemandKey
-            ) as? Bool ?? true
-            initialOnDemandConfig = OnDemandConfiguration(keepAlive: legacyEnabled)
-        }
-        self.onDemandConfiguration = initialOnDemandConfig
-        self.systemOnDemandEnabled = initialOnDemandConfig.isEffectiveOnDemandEnabled
+        self.systemOnDemandEnabled = persistence.defaults.object(
+            forKey: persistence.systemOnDemandKey
+        ) as? Bool ?? true
         self.systemOnDemandState = tunnelManager?.systemOnDemandState
             ?? (systemOnDemandEnabled ? .failed("系统连接管理层不可用") : .disabled)
         onDemandStateSub = tunnelManager?.systemOnDemandStatePublisher
             .removeDuplicates()
             .sink { [weak self] state in
                 self?.systemOnDemandState = state
+                #if os(iOS)
+                self?.refreshOnDemandStandby()
+                #endif
             }
         interruptedTailscaleSetupRecoveryPending =
             persistence.defaults.string(forKey: persistence.tailscaleSetupLineKey) != nil
@@ -1443,7 +1378,7 @@ final class AppState: ObservableObject {
             persistence.defaults.synchronize()
         }
         tunnelManager?.setAppAutoReconnectEnabled(autoReconnectEnabled)
-        tunnelManager?.setSystemOnDemandConfiguration(onDemandConfiguration)
+        tunnelManager?.setSystemOnDemandEnabled(systemOnDemandEnabled)
 
         observedEngineStatus = engine.status
         engineSub = engine.objectWillChange.sink { [weak self] _ in
@@ -1510,6 +1445,9 @@ final class AppState: ObservableObject {
         }
 
         guard current == "disconnected" else { return }
+        #if os(iOS)
+        refreshOnDemandStandby()
+        #endif
         cloudSync.scheduleSync(immediate: true, force: true)
         tailscaleAuthRefreshGeneration &+= 1
         runtimeTailscaleNeedsLoginIDs = []
@@ -1657,9 +1595,7 @@ final class AppState: ObservableObject {
         return true
     }
 
-    func connect(origin: ConnectionTimeline.StartOrigin = .user, allowSystemOnDemand: Bool = true) {
-        standbyOnDemandTask?.cancel()
-        standbyOnDemandTask = nil
+    func connect(origin: ConnectionTimeline.StartOrigin = .user) {
         if origin != .launch && origin != .updateRecovery {
             cancelPendingLaunchConnection()
             tunnelManager?.clearPendingAppUpdateRecovery()
@@ -1677,74 +1613,10 @@ final class AppState: ObservableObject {
             autoReconnectTask = nil
         }
         disconnectRequested = false
-        performConnectionStart(origin: origin, allowSystemOnDemand: allowSystemOnDemand)
+        performConnectionStart(origin: origin)
     }
 
-    /// 为规则型按需连接（空闲待命）或在运行中隧道上切换模式重建安全启动包并激活系统按需。
-    func armSystemOnDemandIfPossible() {
-        guard onDemandConfiguration.isEffectiveOnDemandEnabled,
-              dataUseNoticeAccepted,
-              !isBusy,
-              let tunnelManager else { return }
-
-        if hasActiveTunnel {
-            let targetProfile = runningProfileSnapshot ?? profile
-            guard let scenario = targetProfile.scenarios.first(where: { $0.id == targetProfile.activeScenarioID }),
-                  configurationIssues(for: scenario).isEmpty else { return }
-            let anyConnect = activeVPNCredentials(in: targetProfile)
-            standbyOnDemandTask?.cancel()
-            standbyOnDemandTask = nil
-            tunnelManager.armOnDemandWithProfile(profile: targetProfile, anyConnect: anyConnect) { [weak self] result in
-                Task { @MainActor in
-                    guard let self else { return }
-                    switch result {
-                    case .success:
-                        self.helperInstalled = true
-                    case .failure(let error):
-                        appLog("armOnDemandWithProfile(live) failed: \(error.localizedDescription)")
-                    }
-                }
-            }
-            return
-        }
-
-        guard onDemandConfiguration.usesNetworkRules,
-              canConnect,
-              save(),
-              activeConfigurationIssues.isEmpty else { return }
-
-        let targetProfile = profile
-        let anyConnect = activeVPNCredentials(in: targetProfile)
-        standbyOnDemandTask?.cancel()
-        standbyOnDemandTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            #if os(iOS)
-            await self.prepareScenarioCatalogForStandby(base: targetProfile)
-            #endif
-            guard !Task.isCancelled,
-                  self.onDemandConfiguration.usesNetworkRules,
-                  self.onDemandConfiguration.isEffectiveOnDemandEnabled,
-                  !self.hasActiveTunnel,
-                  !self.isBusy else { return }
-            tunnelManager.armOnDemandWithProfile(profile: targetProfile, anyConnect: anyConnect) { [weak self] result in
-                Task { @MainActor in
-                    guard let self else { return }
-                    switch result {
-                    case .success:
-                        self.helperInstalled = true
-                    case .failure(let error):
-                        appLog("armOnDemandWithProfile(standby) failed: \(error.localizedDescription)")
-                    }
-                }
-            }
-        }
-    }
-
-    func armSystemOnDemandForStandbyIfPossible() {
-        armSystemOnDemandIfPossible()
-    }
-
-    private func performConnectionStart(origin: ConnectionTimeline.StartOrigin, allowSystemOnDemand: Bool) {
+    private func performConnectionStart(origin: ConnectionTimeline.StartOrigin) {
         guard canConnect else { return }
         guard save() else { return }
         // persist() normalizes and upgrades the profile (including the visible
@@ -1757,6 +1629,10 @@ final class AppState: ObservableObject {
         let anyConnect = activeVPNCredentials()
         runningProfileSnapshot = profile
         hasPendingRuntimeChanges = false
+        #if os(iOS)
+        // 这次连接会换上新的启动包；之后若停在系统接管，再按当时的配置补齐场景目录。
+        resetHeldStartPackages()
+        #endif
         guard let tunnelManager else {
             engine.start(profileJSON: buildProfileJSON())
             return
@@ -1764,7 +1640,7 @@ final class AppState: ObservableObject {
         tunnelManager.startTunnel(
             profile: profile,
             anyConnect: anyConnect,
-            allowSystemOnDemand: allowSystemOnDemand,
+            allowSystemOnDemand: true,
             origin: origin
         ) { [weak self] result in
             MainActor.assumeIsolated {
@@ -1810,14 +1686,13 @@ final class AppState: ObservableObject {
     // MARK: - Connect
 
     func disconnect() {
-        standbyOnDemandTask?.cancel()
-        standbyOnDemandTask = nil
         cancelPendingLaunchConnection()
         tunnelManager?.clearPendingAppUpdateRecovery()
         if !persistenceRequiresRecovery { engine.lastError = nil }
         disconnectRequested = engine.status != "disconnected"
         #if os(iOS)
         invalidateTunnelScenarioRequests()
+        resetHeldStartPackages()
         #endif
         autoReconnectTask?.cancel()
         autoReconnectTask = nil
@@ -1848,8 +1723,6 @@ final class AppState: ObservableObject {
     }
 
     func removeTunnelProfile(completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
-        standbyOnDemandTask?.cancel()
-        standbyOnDemandTask = nil
         guard !hasActiveTunnel, !isBusy, let tunnelManager else {
             completion(.failure(TunnelRuntimeError.unavailable))
             return
@@ -1866,21 +1739,10 @@ final class AppState: ObservableObject {
 
     /// 只有活动场景恰好引用一条可用 AnyConnect 线路时才返回凭据。
     private func activeVPNCredentials() -> AnyConnectCredentials? {
-        activeVPNCredentials(in: profile)
-    }
-
-    private func activeVPNCredentials(in targetProfile: Profile) -> AnyConnectCredentials? {
-        guard !persistenceRequiresRecovery,
-              let scenario = targetProfile.scenarios.first(where: { $0.id == targetProfile.activeScenarioID }) else {
-            return nil
-        }
-        let referenced = targetProfile.referencedLineIDs(in: scenario)
-        let vpnLineIDs = targetProfile.lines
-            .filter { referenced.contains($0.id) && $0.enabled && $0.type == "vpn" }
-            .map(\.id)
-        guard vpnLineIDs.count == 1,
-              let id = vpnLineIDs.first,
-              let line = targetProfile.lines.first(where: { $0.id == id }),
+        guard !persistenceRequiresRecovery else { return nil }
+        guard activeAnyConnectLineIDs.count == 1,
+              let id = activeAnyConnectLineIDs.first,
+              let line = profile.lines.first(where: { $0.id == id }),
               isUsableRouteLine(line) else { return nil }
         return AnyConnectCredentials(
             server: line.vpnServer,
@@ -2012,6 +1874,9 @@ final class AppState: ObservableObject {
         persistenceRequiresRecovery = false
         lastPersistedProfile = profile
         updatePendingRuntimeChanges()
+        #if os(iOS)
+        scheduleWiFiVPNPolicyUpdate()
+        #endif
         if recordUserModification, !isApplyingCloudConfiguration,
            profile.canonicalForCloudSync != previousCanonical {
             persistence.defaults.set(Date().timeIntervalSince1970, forKey: persistence.profileModifiedAtKey)
@@ -3546,16 +3411,6 @@ extension AppState {
         generation == tunnelScenarioGeneration && isConnected && !disconnectRequested
     }
 
-    /// 空闲态激活按需规则前，先把自动场景目录和策略写入共享 Keychain，
-    /// 让系统在 App 挂起期间按需冷启动隧道后能够直接执行场景匹配。
-    fileprivate func prepareScenarioCatalogForStandby(base: Profile) async {
-        guard let tunnelManager,
-              let policy = scenarioAutoPolicyProvider?(base) else { return }
-        let inputs = scenarioCatalogInputs(base: base, policy: policy)
-        guard !inputs.isEmpty else { return }
-        _ = await tunnelManager.rebuildScenarioCatalog(inputs: inputs, policy: policy, keepingOthers: false)
-    }
-
     /// 连接成功后，为可能被自动选中的场景生成启动包，交给 VPN 扩展备用。
     func refreshScenarioCatalog() {
         guard let tunnelManager, let snapshot = runningProfileSnapshot,
@@ -3578,9 +3433,99 @@ extension AppState {
 
     /// 「自动」开关变了：扩展马上按新规则行事，关掉以后不会再自动切换。
     func updateScenarioAutoPolicy() {
+        updateWiFiVPNPolicy()
         guard let tunnelManager,
               let policy = scenarioAutoPolicyProvider?(runningProfileSnapshot ?? profile) else { return }
         _ = tunnelManager.updateScenarioCatalogPolicy(policy)
+    }
+
+    /// 配置保存后稍等再重算：连续编辑（例如逐字输入 Wi-Fi 名称）时不会每改一下就改写系统规则，
+    /// 也不会在待命时刚删掉一个字就连上 VPN。
+    private func scheduleWiFiVPNPolicyUpdate() {
+        wifiVPNPolicyUpdate?.cancel()
+        wifiVPNPolicyUpdate = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.updateWiFiVPNPolicy()
+        }
+    }
+
+    /// 重算哪些 Wi-Fi 不需要 VPN，并交给系统按需规则。「自动」开关、场景的 Wi-Fi VPN 设置
+    /// 变了立即调用；配置保存后经 scheduleWiFiVPNPolicyUpdate 调用。
+    func updateWiFiVPNPolicy() {
+        wifiVPNPolicyUpdate?.cancel()
+        wifiVPNPolicyUpdate = nil
+        let policy = wifiVPNPolicyProvider?(profile) ?? .empty
+        let leavesStandby = onDemandStandby && policy.vpnOffScenarioID(onWiFi: currentWiFi) == nil
+        if policy != wifiVPNPolicy { wifiVPNPolicy = policy }
+        if leavesStandby {
+            // 在不需要 VPN 的 Wi-Fi 上待命，而这个 Wi-Fi 现在需要 VPN 了（关了「自动」、手动选了场景、
+            // 场景加了代理路由等）：按现在的配置连接。连接进行中不改系统规则，系统不会抢先用待命时的
+            // 旧启动包连上；连不了时停掉系统接管。
+            if canConnect { connect(origin: .configurationChange) }
+            if !isBusy && !hasActiveTunnel { disconnect() }
+        }
+        tunnelManager?.setSystemOnDemandDisconnectSSIDs(policy.disconnectSSIDs)
+        refreshOnDemandStandby()
+    }
+
+    /// 修改某个场景在它的 Wi-Fi 上怎么处理 VPN。
+    func setWiFiVPNMode(_ mode: WiFiVPNMode, for scenarioID: String) {
+        guard WiFiVPNModes.mode(for: scenarioID) != mode else { return }
+        WiFiVPNModes.set(mode, for: scenarioID)
+        cloudPreferencesDidChange()
+        updateWiFiVPNPolicy()
+    }
+
+    /// 系统接管、隧道没在运行（等网络恢复，或在不需要 VPN 的 Wi-Fi 上待命）时的刷新：
+    /// 看看连着哪个 Wi-Fi（首页据此显示「不需要 VPN」），配置改过就换上按新配置生成的启动包。
+    func refreshOnDemandStandby() {
+        refreshCurrentWiFi()
+        refreshHeldStartPackages()
+    }
+
+    private func refreshCurrentWiFi() {
+        currentWiFiRefresh?.cancel()
+        guard !wifiVPNPolicy.disconnectSSIDs.isEmpty else {
+            currentWiFiRefresh = nil
+            if currentWiFi != nil { currentWiFi = nil }
+            return
+        }
+        let read = currentWiFiSSID
+        currentWiFiRefresh = Task { @MainActor [weak self] in
+            let ssid = await read()
+            guard !Task.isCancelled, let self, self.currentWiFi != ssid else { return }
+            self.currentWiFi = ssid
+        }
+    }
+
+    /// 隧道没运行时，系统用保存的启动包连接，扩展再按场景目录换场景。这两样按最新配置生成：
+    /// 停在系统接管后补齐，之后配置改了就重新生成，离开这里时系统连上的就是最新配置。
+    private func refreshHeldStartPackages() {
+        // 引擎刚报「已断开」时（@Published 在 willSet 里发出）engine.status 可能还是旧值，
+        // 这里只看系统接管，隧道是否真的没在运行等下面稍后再确认。
+        guard systemOnDemandState == .active, let tunnelManager,
+              let data = runtimeProfileData(profile), data != heldStartProfileData,
+              let policy = scenarioAutoPolicyProvider?(profile) else { return }
+        let inputs = scenarioCatalogInputs(base: profile, policy: policy)
+        let activeScenarioID = profile.activeScenarioID
+        heldStartRefresh?.cancel()
+        heldStartRefresh = Task { @MainActor [weak self] in
+            // 连续修改配置时只生成一次。
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled, let self, self.waitingForNetwork else { return }
+            if await tunnelManager.refreshHeldStartPackages(
+                inputs: inputs, activeScenarioID: activeScenarioID, policy: policy
+            ), !Task.isCancelled {
+                self.heldStartProfileData = data
+            }
+        }
+    }
+
+    private func resetHeldStartPackages() {
+        heldStartRefresh?.cancel()
+        heldStartRefresh = nil
+        heldStartProfileData = nil
     }
 
     /// 关闭已连接时的场景切换失败提示，不影响当前连接。

@@ -178,3 +178,17 @@ CI 的 `TestEngineDNSSelfHealPicksUpLeftoverState` 一次失败发生在“DNS �
 
 关闭「换网络后自动连回」、保留前台自动重连，保持 XDial 在前台再重复测试：应收到带「正在重连…」的断线提醒，恢复后再收到一次重连通知。
 若关闭两种重连，断线提醒不应声称正在重连。另在 Mac 自动恢复等待期间关闭再开启通知，确认旧断线不再补发恢复提醒。
+
+### iPhone 在不需要 VPN 的 Wi-Fi 上待命
+
+前提：打开「自动」和「换网络后自动连回」；场景 A 登记 Wi-Fi「Office」，默认出口和规则都是 Direct
+（或在「自动选择」里选「断开 VPN」）。场景编辑页的说明应写明在这些 Wi-Fi 上断开 VPN。
+
+- 连着 Office 点连接：不拨号，主屏显示「不需要 VPN」；时间线有 `app.on_demand.held_on_wifi`、
+  `app.on_demand.enabled`，随后有 `app.on_demand.start_package_refreshed`。
+- 离开 Office（关掉 Wi-Fi 或走出覆盖）：系统在后台自动连上，扩展按新网络选场景。
+- 已连接时回到 Office：系统断开 VPN，主屏回到「不需要 VPN」。记下时间线里的 `stop_reason`；
+  开启了意外断线通知时，确认没有「正在重连」横幅。
+- 待命时点拨盘：取消系统接管，回到未连接；离开 Office 也不再自动连接。
+- 待命时关掉「自动」、手动选另一个场景，或把场景改成「保持连接」：立即按当前配置连接。
+- 待命时修改配置（例如给其他场景加一条规则）后离开 Office：连上后用的是修改后的配置。

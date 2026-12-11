@@ -49,12 +49,7 @@ extension AppState {
         settings["automaticScenario"] = String(ScenarioAutoPilot.isAutoEnabled)
         settings["iosLiveActivity"] = String(ConnectionActivityController.isEnabledByUser)
         settings["iosSystemOnDemand"] = String(systemOnDemandEnabled)
-        let onDemandEncoder = JSONEncoder()
-        onDemandEncoder.outputFormatting = [.sortedKeys]
-        if let data = try? onDemandEncoder.encode(onDemandConfiguration),
-           let json = String(data: data, encoding: .utf8) {
-            settings["iosOnDemandConfig"] = json
-        }
+        settings["iosWiFiVPNModes"] = WiFiVPNModes.cloudValue()
         #endif
         #endif
         #if !os(tvOS)
@@ -87,16 +82,15 @@ extension AppState {
             ConnectionActivityController.isEnabledByUser = value
             MobileAppRuntime.connectionActivity?.preferenceChanged()
         }
-        if let rawConfig = settings["iosOnDemandConfig"],
-           let data = rawConfig.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode(OnDemandConfiguration.self, from: data) {
-            if decoded != onDemandConfiguration { onDemandConfiguration = decoded }
-        } else if let value = settings["iosSystemOnDemand"].flatMap(Bool.init), value != systemOnDemandEnabled {
-            systemOnDemandEnabled = value
-        }
+        if let value = settings["iosSystemOnDemand"].flatMap(Bool.init), value != systemOnDemandEnabled { systemOnDemandEnabled = value }
         if let value = settings["automaticScenario"].flatMap(Bool.init) {
             UserDefaults.standard.set(value, forKey: ScenarioAutoPilot.autoEnabledKey)
         }
+        if let value = settings["iosWiFiVPNModes"] {
+            WiFiVPNModes.applyCloudValue(value)
+        }
+        // 「自动」开关和各场景的 Wi-Fi VPN 设置都会改变哪些 Wi-Fi 不需要 VPN。
+        updateWiFiVPNPolicy()
         #endif
         #endif
         #if !os(tvOS)

@@ -414,6 +414,11 @@ Line 自己处理协议恢复，不能仅凭路径不可用 / 恢复边沿重复
 
 各端从首次拨号起保留用户的连接意图。共享包 `core/recovery` 维护临时网络错误的类型判断与主动重试间隔；Android 和 Linux 服务复用其中的连接状态机。macOS 把同一失败分类与预算接到事务回滚；iOS 与 tvOS 通过同一启动包和 NetworkExtension 按需规则恢复，后台唤醒时机由系统决定。认证、证书和配置错误终止本次意图，手动断开取消等待和后续重试。
 
+iOS 的按需规则在 Connect 之前还有一条 Disconnect：场景设成不需要 VPN 的 Wi-Fi 上保持断开。
+名单由 `core/mobile.WiFiVPNPolicy` 按场景路由（`config.ScenarioRoutesOnlyDirect`）和用户的
+逐场景设置算出，只在自动选场景打开时非空。连着这样的 Wi-Fi 时手动连接只保存启动包并开启系统接管，
+不拨号；隧道未运行期间配置变化会重建启动包与场景目录，系统冷启动用的始终是当前配置。
+
 同代 Line 局部恢复保持其他 Line、Ingress、Box 与 transaction ID 不变；局部预算耗尽、
 Provider 掉线或共享组件失败才提升为完整恢复。休眠或无可用 Underlay 期间局部恢复只等待，
 不消耗预算、不提升（见 [AnyConnect](#33-anyconnectd30)）。完整恢复在 Rollback 与系统接管移除后进行，

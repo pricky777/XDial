@@ -340,15 +340,13 @@ private final class RuntimeSpyManager: TunnelManaging {
     private(set) var startCallCount = 0
     private(set) var stopCallCount = 0
     private(set) var removeCallCount = 0
-    private(set) var armOnDemandCallCount = 0
-    private(set) var rebuildScenarioCatalogCallCount = 0
-    private(set) var eventOrder: [String] = []
     private(set) var lastAnyConnect: AnyConnectCredentials?
     private(set) var lastProfile: Profile?
     private(set) var lastOrigin: ConnectionTimeline.StartOrigin?
     private(set) var lastAllowSystemOnDemand: Bool?
     private(set) var systemOnDemandRequests: [Bool] = []
     private(set) var systemOnDemandSetupSuspensions: [Bool] = []
+    private(set) var disconnectSSIDs: [String] = []
     var repeatConnectedWhileStopping = false
     var hasPendingAppUpdateRecovery = false
     var onRefreshProfileStatus: (() -> Void)?
@@ -396,6 +394,10 @@ private final class RuntimeSpyManager: TunnelManaging {
         systemOnDemandState = .active
     }
 
+    func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
+        disconnectSSIDs = ssids
+    }
+
     func simulateSystemOnDemandFailure() {
         systemOnDemandActive = false
         systemOnDemandState = .failed("simulated failure")
@@ -417,32 +419,8 @@ private final class RuntimeSpyManager: TunnelManaging {
         completion(.success(()))
     }
 
-    func armOnDemandWithProfile(
-        profile: Profile,
-        anyConnect: AnyConnectCredentials?,
-        completion: @escaping @Sendable (Result<Void, Error>) -> Void
-    ) {
-        armOnDemandCallCount += 1
-        eventOrder.append("armOnDemand")
-        systemOnDemandActive = true
-        systemOnDemandState = .active
-        completion(.success(()))
-    }
-
-    func rebuildScenarioCatalog(
-        inputs: [ScenarioCatalogInput],
-        policy: ScenarioAutoPolicy,
-        keepingOthers: Bool
-    ) async -> String? {
-        rebuildScenarioCatalogCallCount += 1
-        eventOrder.append("rebuildCatalog")
-        return "rev-\(rebuildScenarioCatalogCallCount)"
-    }
-
     func stopTunnel() {
         stopCallCount += 1
-        systemOnDemandActive = false
-        systemOnDemandState = systemOnDemandRequests.last == true ? .pending : .disabled
         if repeatConnectedWhileStopping {
             engine?.setStatus("disconnecting")
             engine?.setStatus("connected")
@@ -1661,127 +1639,68 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(app.systemOnDemandState, .failed("simulated failure"))
     }
 
-    func testOnDemandConfigurationPersistsStandbyAndCloudPreferences() async {
-        let persistence = makePersistence()
-        let engine = RuntimeSpyEngine()
-        let manager = RuntimeSpyManager(engine: engine)
-        let app = AppState(engine: engine, tunnelManager: manager, persistence: persistence)
-
-        let expected = OnDemandConfiguration(
-            keepAlive: false,
-            onDemandEnabled: true,
-            wifiEnabled: true,
-            excludedSSIDs: ["Office-WiFi", "Home-5G"],
-            includedSSIDs: [],
-            cellularEnabled: true
-        )
-        app.onDemandConfiguration = expected
-        XCTAssertTrue(app.systemOnDemandEnabled)
-
-        manager.simulateSystemOnDemandActive()
-        await Task.yield()
-        XCTAssertFalse(app.waitingForNetwork)
-        XCTAssertTrue(app.onDemandStandby)
-
-        let reloaded = AppState(engine: RuntimeSpyEngine(), persistence: persistence)
-        XCTAssertEqual(reloaded.onDemandConfiguration, expected)
-        XCTAssertTrue(reloaded.systemOnDemandEnabled)
-
-        let exported = app.cloudPreferences()
-        let imported = AppState(engine: RuntimeSpyEngine(), persistence: makePersistence())
-        imported.applyCloudPreferences(exported)
-        XCTAssertEqual(imported.onDemandConfiguration, expected)
-    }
-
-    func testStandbyOnDemandPreparesScenarioCatalogBeforeArmingAndCanDisconnectViaIntent() async throws {
+    func testOnDemandStandbyOnlyOnWiFiWhereAScenarioTurnsTheVPNOff() async {
         let engine = RuntimeSpyEngine()
         let manager = RuntimeSpyManager(engine: engine)
         let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
         app.profile = configuredProfile()
-        app.scenarioAutoPolicyProvider = { profile in
-            ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
-        }
+        app.language = .en
+        let policy = Self.officeTurnsVPNOff
+        app.currentWiFiSSID = { "Office" }
+        app.wifiVPNPolicyProvider = { _ in policy }
+        app.updateWiFiVPNPolicy()
+        XCTAssertEqual(manager.disconnectSSIDs, ["Office"])
 
-        app.onDemandConfiguration = OnDemandConfiguration(
-            keepAlive: false,
-            onDemandEnabled: true,
-            wifiEnabled: true,
-            excludedSSIDs: ["Office-WiFi"],
-            cellularEnabled: true
-        )
-        for _ in 0..<20 where manager.armOnDemandCallCount == 0 {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        XCTAssertEqual(manager.rebuildScenarioCatalogCallCount, 1)
-        XCTAssertEqual(manager.armOnDemandCallCount, 1)
-        XCTAssertEqual(manager.eventOrder, ["rebuildCatalog", "armOnDemand"])
-        await Task.yield()
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { app.onDemandStandby }
+        XCTAssertTrue(app.waitingForNetwork)
+        XCTAssertEqual(app.vpnOffScenarioID, "test-scenario")
+        XCTAssertEqual(app.statusText, "VPN Not Needed")
+
+        // 换到没登记的 Wi-Fi：系统接管但不是待命，显示等网络。
+        app.currentWiFiSSID = { "Cafe" }
+        app.refreshOnDemandStandby()
+        await waitUntil { !app.onDemandStandby }
+        XCTAssertFalse(app.onDemandStandby)
+        XCTAssertTrue(app.waitingForNetwork)
+        XCTAssertEqual(app.statusText, "Waiting for Network…")
+    }
+
+    func testStandbyConnectsWhenItsWiFiNoLongerTurnsTheVPNOff() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        let policy = Self.officeTurnsVPNOff
+        app.currentWiFiSSID = { "Office" }
+        app.wifiVPNPolicyProvider = { _ in policy }
+        app.updateWiFiVPNPolicy()
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { app.onDemandStandby }
         XCTAssertTrue(app.onDemandStandby)
 
-        let intentHost = MobileIntentHost(app: app)
-        try await intentHost.disconnect()
-        XCTAssertEqual(manager.stopCallCount, 1)
+        // 例如关掉了「自动」：这个 Wi-Fi 不再断开 VPN，马上按现在的配置连接。
+        app.wifiVPNPolicyProvider = { _ in .empty }
+        app.updateWiFiVPNPolicy()
+
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertEqual(manager.lastOrigin, .configurationChange)
+        XCTAssertEqual(manager.stopCallCount, 0)
+        XCTAssertEqual(manager.disconnectSSIDs, [])
         XCTAssertFalse(app.onDemandStandby)
     }
 
-    func testSwitchingFromKeepAliveToNetworkRulesWhileConnectedRebuildsEnvelopeAndReArms() async {
-        let engine = RuntimeSpyEngine()
-        let manager = RuntimeSpyManager(engine: engine)
-        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
-        app.profile = configuredProfile()
-        app.connect()
-        manager.simulateSystemOnDemandActive()
-        await Task.yield()
-        XCTAssertTrue(app.hasActiveTunnel)
-        XCTAssertEqual(app.systemOnDemandState, .active)
+    private static let officeTurnsVPNOff = WiFiVPNPolicy(
+        disconnectSSIDs: ["Office"],
+        scenarios: [.init(id: "test-scenario", mode: "auto", wifi: ["Office"], directOnly: true, vpnOff: true)]
+    )
 
-        // 中间态：先关「保持运行」，系统会暂停并清掉启动包。
-        app.onDemandConfiguration = OnDemandConfiguration(
-            keepAlive: false,
-            onDemandEnabled: false,
-            wifiEnabled: true,
-            excludedSSIDs: ["Office-WiFi"],
-            cellularEnabled: true
-        )
-        await Task.yield()
-        XCTAssertEqual(app.systemOnDemandState, .disabled)
-
-        // 再开「按需连接」：已连接隧道应立即重建启动包并重新激活，而不是停留在 pending。
-        app.onDemandConfiguration = OnDemandConfiguration(
-            keepAlive: false,
-            onDemandEnabled: true,
-            wifiEnabled: true,
-            excludedSSIDs: ["Office-WiFi"],
-            cellularEnabled: true
-        )
-        await Task.yield()
-        XCTAssertEqual(manager.armOnDemandCallCount, 1)
-        XCTAssertEqual(app.systemOnDemandState, .active)
+    private func waitUntil(_ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
-
-    #if targetEnvironment(simulator)
-    func testAppIntentConnectRespectsExcludedNetworkOverride() async throws {
-        let engine = FakeTunnelEngine()
-        let manager = FakeTunnelManager(engine: engine)
-        engine.retain(manager: manager)
-        manager.onDemandNetworkProbe = { (.wifi, "Office-WiFi") }
-        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
-        app.profile = configuredProfile()
-        app.onDemandConfiguration = OnDemandConfiguration(
-            keepAlive: false,
-            onDemandEnabled: true,
-            wifiEnabled: true,
-            excludedSSIDs: ["Office-WiFi"],
-            cellularEnabled: true
-        )
-        try? await Task.sleep(for: .milliseconds(50))
-
-        let intentHost = MobileIntentHost(app: app)
-        try await intentHost.connect()
-        XCTAssertTrue(app.hasActiveTunnel)
-        XCTAssertFalse(manager.systemOnDemandActive)
-    }
-    #endif
 
     func testAppStateStronglyRetainsTunnelManager() {
         let engine = RuntimeSpyEngine()

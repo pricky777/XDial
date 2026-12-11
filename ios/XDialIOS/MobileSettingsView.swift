@@ -27,7 +27,6 @@ struct MobileSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum SettingsPane: Hashable {
-        case onDemand
         case locationScenarios
         case diagnostics
         case configuration
@@ -147,10 +146,6 @@ struct MobileSettingsView: View {
             Section(app.tr("设置", "Settings")) {
                 sidebarRow(app.tr("通用", "General"), symbol: "gearshape", identifier: "settings-sidebar-general")
                 sidebarRow(
-                    app.tr("按需连接", "On-Demand"), symbol: "bolt.shield",
-                    identifier: "settings-on-demand", pane: .onDemand
-                )
-                sidebarRow(
                     app.tr("地点场景", "Location scenarios"), symbol: "mappin.and.ellipse",
                     identifier: "settings-place-scenarios", pane: .locationScenarios
                 )
@@ -196,8 +191,6 @@ struct MobileSettingsView: View {
     @ViewBuilder
     private func settingsDestination(_ pane: SettingsPane, showsSidebar: Bool) -> some View {
         switch pane {
-        case .onDemand:
-            OnDemandSettingsView()
         case .locationScenarios:
             LocationScenarioSettings()
         case .diagnostics:
@@ -270,18 +263,11 @@ struct MobileSettingsView: View {
                     app.tr("掉线后自动重连", "Reconnect after a drop"),
                     isOn: $app.autoReconnectEnabled
                 )
-                if !embeddedInSplitView {
-                    NavigationLink(value: SettingsPane.onDemand) {
-                        LabeledContent(app.tr("按需连接", "On-Demand")) {
-                            Text(OnDemandSettingsView.summary(
-                                for: app.onDemandConfiguration,
-                                isChinese: app.language == .zh
-                            ))
-                            .foregroundStyle(XDialTheme.inkSecondary)
-                        }
-                    }
-                    .accessibilityIdentifier("settings-on-demand")
-                }
+                Toggle(
+                    app.tr("换网络后自动连回", "Reconnect when the network changes"),
+                    isOn: $app.systemOnDemandEnabled
+                )
+                .accessibilityIdentifier("system-on-demand-reconnect")
                 Toggle(
                     MobileDeviceCopy.liveActivityToggleTitle(isChinese: app.language == .zh, isPad: isPad),
                     isOn: Binding(

@@ -167,6 +167,7 @@ struct HomeView: View {
     /// 首次显示、回前台和换网络共用入口。作废的查询不能消费本次启动的连接机会；
     /// 换网络后的回调会在新场景判断完成后接住它，后台启动则等回到前台。
     private func refreshScenarioAndConnectAfterOpening(afterNetworkChange: Bool = false) async {
+        app.refreshOnDemandStandby()
         let generation = autoPilot.networkGeneration
         await refreshAutoScenario(afterNetworkChange: afterNetworkChange)
         await app.connectAfterOpeningIfWanted {
@@ -368,7 +369,6 @@ struct HomeView: View {
     }
 
     /// 点连接时，如果刚换过网络还没来得及判断，先等这一下，免得用错场景。
-    /// 排除网络下的临时连接覆盖由所有连接入口共用的 TunnelManager.startTunnel 统一处理。
     private func connectAfterCheckingNetwork() {
         app.cancelPendingLaunchConnection()
         guard autoScenario, !autoPilot.isFresh else {
@@ -390,8 +390,10 @@ struct HomeView: View {
     // MARK: - 状态
 
     private var status: String { app.engine.status }
+    /// 在不需要 VPN 的 Wi-Fi 上待命不算「进行中」：VPN 按场景设置保持断开，可以照常改选场景。
     private var isWorking: Bool {
-        app.waitingForNetwork || ["connecting", "disconnecting", "reconnecting"].contains(status)
+        (app.waitingForNetwork && !app.onDemandStandby)
+            || ["connecting", "disconnecting", "reconnecting"].contains(status)
     }
     private var isIdle: Bool { !isWorking && !app.hasActiveTunnel }
     private var isDegraded: Bool {
@@ -427,8 +429,8 @@ struct HomeView: View {
         case "action-required": return app.tr("需要登录 Tailscale", "Tailscale Sign-in Required")
         case "connected": return app.tr("已连接", "Connected")
         default:
+            if app.onDemandStandby { return app.tr("不需要 VPN", "VPN Not Needed") }
             if app.waitingForNetwork { return app.tr("等待网络恢复…", "Waiting for Network…") }
-            if app.onDemandStandby { return app.tr("按需待命", "On-Demand Standby") }
             if isPreparingConnection { return app.tr("正在判断网络…", "Checking the Network…") }
             if app.activeScenarioNeedsSignIn { return app.tr("还没登录", "Not Signed In") }
             return app.tr("未连接", "Not Connected")
@@ -439,6 +441,12 @@ struct HomeView: View {
         if app.tailscaleSetupLineID != nil, !app.hasFormalTunnel {
             return app.tr("轻点拨盘取消", "Tap the dial to cancel")
         }
+        if app.onDemandStandby {
+            return app.tr(
+                "离开这个 Wi-Fi 后自动连接，轻点拨盘关闭",
+                "Connects when you leave this Wi-Fi. Tap the dial to turn off."
+            )
+        }
         if isWorking {
             return status == "disconnecting"
                 ? ""
@@ -446,9 +454,6 @@ struct HomeView: View {
         }
         if app.hasFormalTunnel {
             return app.tr("轻点拨盘断开", "Tap the dial to disconnect")
-        }
-        if app.onDemandStandby {
-            return app.tr("当前网络不自动开启；轻点拨盘停用按需", "Paused on this network; tap the dial to disable on-demand")
         }
         if app.activeScenarioNeedsSignIn {
             return app.hasCompanyPreset
@@ -568,14 +573,14 @@ struct HomeView: View {
             return app.tr("取消 Tailscale 设置", "Cancel Tailscale Setup")
         }
         if app.hasFormalTunnel { return app.tr("断开", "Disconnect") }
-        if app.onDemandStandby { return app.tr("停用按需连接", "Disable On-Demand") }
+        if app.onDemandStandby { return app.tr("关闭自动连接", "Turn Off Auto-Connect") }
         if isWorking { return app.tr("取消连接", "Cancel Connecting") }
         return app.tr("连接", "Connect")
     }
 
     private func dialTapped() {
         guard !isPreparingConnection else { return }
-        if app.waitingForNetwork || app.onDemandStandby || app.hasFormalTunnel || status == "connecting" || status == "reconnecting" {
+        if app.waitingForNetwork || app.hasFormalTunnel || status == "connecting" || status == "reconnecting" {
             app.disconnect()
         } else if app.tailscaleSetupLineID != nil {
             app.finishTailscaleSetup()
@@ -902,6 +907,9 @@ struct HomeView: View {
             isSwitching: scenario.id == switchingScenarioID,
             requiresConfirmation: !isIdle, tr: app.tr,
             onManualSelection: {
+                // 在不需要 VPN 的 Wi-Fi 上待命时先换好场景：关掉「自动」后这个 Wi-Fi 不再断开 VPN，
+                // 马上用选中的场景连接（见 AppState.updateWiFiVPNPolicy）。
+                if app.onDemandStandby { app.selectScenario(scenario.id) }
                 if autoScenario {
                     autoScenario = false
                     app.cloudPreferencesDidChange()
@@ -910,7 +918,9 @@ struct HomeView: View {
             }
         ) {
             if isIdle { app.selectScenario(scenario.id) }
-            else { Task { await switchWhileConnected(to: scenario.id) } }
+            else if scenario.id != app.profile.activeScenarioID {
+                Task { await switchWhileConnected(to: scenario.id) }
+            }
         }
         .disabled(status == "disconnecting" || app.isSwitchingScenarioInTunnel || switchingScenarioID != nil)
     }

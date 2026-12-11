@@ -361,7 +361,7 @@ public final class TunnelService extends VpnService {
     surveyResult=queried?(country.isEmpty()?"网络地区未查到，保留场景":"网络地区："+country):"";
     if(queried&&mode==selection.modeRevision())cacheCountry(country,ssid,observationRevision,mode);
     homeObservation=waitWifi&&key.isEmpty()?"wifi_pending":selection.observation(key,country);
-    if(observationRevision!=observedNetworkRevision.get())clearObservation();else selectionRevision++;
+    if(observationRevision!=observedNetworkRevision.get()){clearObservation();}else selectionRevision++;
     android.util.Log.i("XDialSurvey","queried="+queried+" found="+!country.isEmpty()+" protected="+(protectedSockets.get()-beforeSurvey));
     state="正在连接";
    }

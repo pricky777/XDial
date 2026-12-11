@@ -17,7 +17,7 @@ final class TailscaleSignIn {
  static void record(Context context,String lineID,boolean signedIn){
   if(lineID==null||lineID.isEmpty())return;
   android.content.SharedPreferences.Editor editor=context.getSharedPreferences(STORE,Context.MODE_PRIVATE).edit();
-  if(signedIn)editor.putBoolean(lineID,true);else editor.remove(lineID);
+  if(signedIn){editor.putBoolean(lineID,true);}else editor.remove(lineID);
   editor.apply();
  }
  /** The core's LocalAPI status reports a signed-in node as "Running". */

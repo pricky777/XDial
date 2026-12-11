@@ -65,12 +65,12 @@ final class LineEditor {
   value.setSaveEnabled(false);value.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);value.setId(View.generateViewId());value.setContentDescription(host.t(zh,en));value.setHint(host.t(zh,en));value.setBackgroundColor(0);value.setMinHeight(dp(46));value.setPadding(dp(16),0,dp(16),0);
   if(secret(key)){if(!line.optString(key).isEmpty())value.setHint(host.t("已保存；留空保留","Saved; leave blank to keep"));}else value.setText(line.optString(key));
   fields.addView(value);inputs.put(key,value);
-  value.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence text,int start,int count,int after){} public void onTextChanged(CharSequence text,int start,int before,int count){changed();} public void afterTextChanged(android.text.Editable text){}});
+  value.addTextChangedListener(new android.text.TextWatcher(){@Override public void beforeTextChanged(CharSequence text,int start,int count,int after){} @Override public void onTextChanged(CharSequence text,int start,int before,int count){changed();} @Override public void afterTextChanged(android.text.Editable text){}});
  }
  private void option(String key,String zh,String en){Switch box=form.toggle(fields,host.t(zh,en));box.setChecked(line.optBoolean(key));box.setOnCheckedChangeListener((button,on)->changed());options.put(key,box);}
  private void show(){
   boolean dark=(host.getResources().getConfiguration().uiMode&48)==32;
-  Dialog dialog=new Dialog(host,dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar){@Override public void onBackPressed(){if(dirty)submit(this,false);else dismiss();}};
+  Dialog dialog=new Dialog(host,dark?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar){@Override public void onBackPressed(){if(dirty){submit(this,false);}else dismiss();}};
   dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
   LinearLayout root=new LinearLayout(host);root.setOrientation(1);root.setFitsSystemWindows(true);root.setBackgroundColor(dark?0xff192226:0xffe9edef);root.setFocusableInTouchMode(true);
   FrameLayout bar=new FrameLayout(host);root.addView(bar,-1,dp(52));TextView title=new TextView(host);title.setText(host.t("编辑线路","Edit Line"));title.setGravity(17);title.setTypeface(null,1);title.setTextSize(17);bar.addView(title,-1,-1);
@@ -88,7 +88,7 @@ final class LineEditor {
   else if(type.equals("ss")||java.util.Arrays.asList(TYPES).contains(type)){
    field(prefix+"_server","服务器","Server");if(!type.equals("vpn"))field(prefix+"_port","端口","Port");
    if(type.equals("vpn")){field("vpn_username","用户名","Username");}if(prefix.equals("ss"))field("ss_method","加密方法","Cipher method");
-   if(type.equals("vmess"))field("vmess_uuid","UUID","UUID");else field(prefix+"_password","密码","Password");
+   if(type.equals("vmess")){field("vmess_uuid","UUID","UUID");}else field(prefix+"_password","密码","Password");
    if(type.equals("trojan")||type.equals("anytls"))field(prefix+"_sni","SNI","SNI");
    if(type.equals("vmess"))field("vmess_alt_id","Alter ID","Alter ID");
    if(type.equals("vpn")||type.equals("trojan")||type.equals("anytls")){fields=form.group("");option("allow_insecure","允许不安全证书","Allow Insecure Certificates");form.foot(host.t("仅在服务器使用自签证书时开启。","Enable only if the server uses a self-signed certificate."));}
@@ -130,7 +130,7 @@ final class LineEditor {
    ProfileStore store=new ProfileStore(host);
    if(index>=0&&(delete||line.optBoolean("enabled")&&!enabled.isChecked())&&referenced(draft,new JSONObject(store.librarySnapshot()),line.getString("id"))){notice(host,"线路仍被使用，请先解除引用。","Remove this line from scenarios, groups and downloads first.");return;}
    JSONObject candidate=new JSONObject(draft.toString());JSONArray lines=candidate.getJSONArray("lines");
-   if(delete)lines.remove(index);else{JSONObject change=edited();if(change==null)return;if(index<0)lines.put(change);else lines.put(index,change);}
+   if(delete){lines.remove(index);}else{JSONObject change=edited();if(change==null){return;}if(index<0){lines.put(change);}else lines.put(index,change);}
    store.saveIdleResource(expected,candidate.toString());dialog.dismiss();host.reload();
   }catch(Exception error){failed(host);}
  }

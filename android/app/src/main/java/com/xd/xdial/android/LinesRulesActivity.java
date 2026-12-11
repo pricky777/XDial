@@ -134,7 +134,7 @@ public final class LinesRulesActivity extends LocalizedActivity {
    .setNegativeButton(android.R.string.cancel,null).setPositiveButton(t("开始设置","Start setup"),(dialog,which)->{
     pendingLine=line;pendingTitle=title;
     Intent consent=VpnService.prepare(this);
-    if(consent==null)completeConsent(true);else startActivityForResult(consent,3);
+    if(consent==null){completeConsent(true);}else startActivityForResult(consent,3);
    }).show();
  }
  @Override protected void onActivityResult(int request,int result,Intent data){
@@ -174,7 +174,7 @@ public final class LinesRulesActivity extends LocalizedActivity {
   });
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(content).setNegativeButton(t("收起","Close"),null)
    .setNeutralButton(t("结束设置","End setup"),(d,w)->startService(new Intent(this,TunnelService.class).putExtra("line",line).setAction("tailscale-end"))).create();
-  Runnable update=new Runnable(){public void run(){
+  Runnable update=new Runnable(){@Override public void run(){
    if(!dialog.isShowing())return;
    boolean owned=TunnelService.ownsSetup(line);
    String backend="",device="";authURL[0]="";
@@ -190,7 +190,7 @@ public final class LinesRulesActivity extends LocalizedActivity {
  }
  private void edit(String id){
   if(TunnelService.active||TunnelService.settingUp){Toast.makeText(this,t("请先断开连接并结束账号设置。","Disconnect and finish account setup first."),Toast.LENGTH_LONG).show();return;}
-  if(section==0)LineEditor.open(this,id);else if(section==1)RuleEditor.open(this,id);
+  if(section==0){LineEditor.open(this,id);}else if(section==1)RuleEditor.open(this,id);
  }
  private View scenarioRow(Entry entry){
   LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);row.setPaddingRelative(dp(6),dp(6),dp(14),dp(6));row.setMinimumHeight(dp(62));boolean current="selected".equals(entry.details);
@@ -206,7 +206,7 @@ public final class LinesRulesActivity extends LocalizedActivity {
   ImageView arrow=new ImageView(this);arrow.setImageResource(R.drawable.home_chevron);arrow.setColorFilter(getColor(R.color.home_card_tertiary));row.addView(arrow,dp(12),dp(16));return row;
  }
  private View wrap(Entry entry, View face){
-  face.setOnClickListener(view->{if(revealed!=null){revealed.setOpen(false);return;}if(section==2)startActivity(new Intent(this,ScenariosActivity.class).putExtra("scene",entry.id));else if(TunnelService.active||TunnelService.settingUp)showDetails(entry);else edit(entry.id);});
+  face.setOnClickListener(view->{if(revealed!=null){revealed.setOpen(false);return;}if(section==2){startActivity(new Intent(this,ScenariosActivity.class).putExtra("scene",entry.id));}else if(TunnelService.active||TunnelService.settingUp){showDetails(entry);}else edit(entry.id);});
   if(TunnelService.active||TunnelService.settingUp||section==0&&entry.id.equals("direct")||section==1&&ResourceDeletion.builtInRule(entry.id))return face;
   return new SwipeRow(face,entry);
  }
@@ -215,12 +215,12 @@ public final class LinesRulesActivity extends LocalizedActivity {
   SwipeRow(View foreground,Entry entry){super(LinesRulesActivity.this);face=foreground;trash=new ImageButton(getContext());trash.setImageResource(R.drawable.account_remove);trash.setBackgroundColor(getColor(R.color.home_card_accent));trash.setContentDescription(t("删除：","Delete: ")+entry.title);trash.setVisibility(INVISIBLE);addView(trash,new FrameLayout.LayoutParams(width,-1,android.view.Gravity.RIGHT));face.setBackgroundColor(getColor(R.color.home_card_surface));addView(face,new FrameLayout.LayoutParams(-1,-2));final int tab=section;
    trash.setOnClickListener(view->{trash.setEnabled(false);setOpen(false);ResourceDeletion.delete(LinesRulesActivity.this,tab,entry.id);});face.setOnLongClickListener(view->{setOpen(true);return true;});
   }
-  void setOpen(boolean open){if(open&&revealed!=null&&revealed!=this){revealed.setOpen(false);}if(open)revealed=this;else if(revealed==this)revealed=null;trash.setVisibility(VISIBLE);face.animate().translationX(open?-width:0).setDuration(150).withEndAction(()->{if(revealed!=this)trash.setVisibility(INVISIBLE);}).start();}
+  void setOpen(boolean open){if(open&&revealed!=null&&revealed!=this){revealed.setOpen(false);}if(open){revealed=this;}else if(revealed==this){revealed=null;}trash.setVisibility(VISIBLE);face.animate().translationX(open?-width:0).setDuration(150).withEndAction(()->{if(revealed!=this)trash.setVisibility(INVISIBLE);}).start();}
   @Override public boolean onInterceptTouchEvent(android.view.MotionEvent event){switch(event.getActionMasked()){
    case android.view.MotionEvent.ACTION_DOWN: downX=event.getX();downY=event.getY();start=face.getTranslationX();dragging=false;if(revealed!=null&&revealed!=this){revealed.setOpen(false);}break;
    case android.view.MotionEvent.ACTION_MOVE:float delta=event.getX()-downX;if(Math.abs(delta)>slop&&Math.abs(delta)>Math.abs(event.getY()-downY)*1.25&&(delta<0||start<0)){getParent().requestDisallowInterceptTouchEvent(true);dragging=true;face.animate().cancel();trash.setVisibility(VISIBLE);return true;}break;
   }return false;}
-  @Override public boolean onTouchEvent(android.view.MotionEvent event){if(!dragging){return super.onTouchEvent(event);}float shift=Math.max(-width,Math.min(0,start+event.getX()-downX));if(event.getActionMasked()==android.view.MotionEvent.ACTION_MOVE)face.setTranslationX(shift);else if(event.getActionMasked()==android.view.MotionEvent.ACTION_UP||event.getActionMasked()==android.view.MotionEvent.ACTION_CANCEL){dragging=false;setOpen(event.getActionMasked()!=android.view.MotionEvent.ACTION_CANCEL&&shift< -width/2f);getParent().requestDisallowInterceptTouchEvent(false);}return true;}
+  @Override public boolean onTouchEvent(android.view.MotionEvent event){if(!dragging){return super.onTouchEvent(event);}float shift=Math.max(-width,Math.min(0,start+event.getX()-downX));if(event.getActionMasked()==android.view.MotionEvent.ACTION_MOVE){face.setTranslationX(shift);}else if(event.getActionMasked()==android.view.MotionEvent.ACTION_UP||event.getActionMasked()==android.view.MotionEvent.ACTION_CANCEL){dragging=false;setOpen(event.getActionMasked()!=android.view.MotionEvent.ACTION_CANCEL&&shift< -width/2f);getParent().requestDisallowInterceptTouchEvent(false);}return true;}
  }
  private void render(){
   revealed=null;
@@ -239,7 +239,7 @@ public final class LinesRulesActivity extends LocalizedActivity {
   });
   actions.removeAllViews();if(failed)form.action(actions,t("重试","Retry"),this::reload);
   add.setVisibility(View.VISIBLE);add.setEnabled(snapshot!=null&&!TunnelService.active&&!TunnelService.settingUp);add.setContentDescription(section==0?t("添加线路","Add line"):section==1?t("添加规则","Add rule"):t("新建场景","New scenario"));
-  add.setOnClickListener(view->{if(section==2)ScenariosActivity.addScenario(this);else edit(null);});
+  add.setOnClickListener(view->{if(section==2){ScenariosActivity.addScenario(this);}else edit(null);});
 
 
   actions.setVisibility(actions.getChildCount()==0?View.GONE:View.VISIBLE);((View)((LinearLayout)actions.getParent()).getChildAt(((LinearLayout)actions.getParent()).indexOfChild(actions)-1)).setVisibility(actions.getVisibility());

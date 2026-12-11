@@ -50,7 +50,7 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   ProfileSourcesViews.label(layout,local("已保存的来源","Saved sources"),18,true);
   status=new TextView(this);status.setPadding(0,dp(16),0,dp(16));status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);layout.addView(status);
   rows=new LinearLayout(this);rows.setOrientation(1);layout.addView(rows);setContentView(scroll);
-  if(saved==null){String transfer=getIntent().getStringExtra("transfer");if("export".equals(transfer))prepareExport();else if("import".equals(transfer)&&canEdit()){pendingName=local("导入的配置","Imported configuration");try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),PICK_PROFILE);}catch(android.content.ActivityNotFoundException unavailable){edit("","");}}}
+  if(saved==null){String transfer=getIntent().getStringExtra("transfer");if("export".equals(transfer)){prepareExport();}else if("import".equals(transfer)&&canEdit()){pendingName=local("导入的配置","Imported configuration");try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),PICK_PROFILE);}catch(android.content.ActivityNotFoundException unavailable){edit("","");}}}
  }
  private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
  private void button(LinearLayout parent,String text,Runnable action){ProfileSourcesViews.action(parent,false,text,action).setEnabled(!busy&&!TunnelService.active);}
@@ -87,7 +87,7 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
   if(!canEdit())return;
   new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{local("设为编辑来源","Edit this source"),remote?local("从原链接更新","Update from original link"):local("从新文件更新","Update from new file"),local("移除来源","Remove source")},(d,index)->{
    if(index==0)mutate(()->new ProfileStore(this).selectSource(id),local("编辑来源已更改，当前场景保持不变。","Editing source changed. The selected scenario is unchanged."),local("无法切换编辑来源，请重试。","Couldn’t switch editing sources. Try again."));
-   else if(index==1){if(remote)refreshOnline(id,name);else edit(id,name);}else new AlertDialog.Builder(this).setTitle(local("移除配置来源？","Remove profile source?")).setMessage(local("全局场景保持不变。若场景或线路组仍引用此来源的资源，将保留来源；至少保留一份来源。","Global scenarios won’t change. Sources still used by a scenario or line group can’t be removed. At least one source must remain."))
+   else if(index==1){if(remote){refreshOnline(id,name);}else edit(id,name);}else new AlertDialog.Builder(this).setTitle(local("移除配置来源？","Remove profile source?")).setMessage(local("全局场景保持不变。若场景或线路组仍引用此来源的资源，将保留来源；至少保留一份来源。","Global scenarios won’t change. Sources still used by a scenario or line group can’t be removed. At least one source must remain."))
     .setNegativeButton(local("取消","Cancel"),null).setPositiveButton(local("移除","Remove"),(dialog,which)->{if(canEdit())mutate(()->new ProfileStore(this).removeSource(id),local("来源已移除，场景保持不变。","Source removed. Scenarios are unchanged."),local("无法移除：仍有引用或已是最后一份来源。原配置保留。","Can’t remove this source: it’s still in use or it’s the last source. The original profile is unchanged."));}).show();
   }).setNegativeButton(local("取消","Cancel"),null).show();
  }
@@ -185,7 +185,7 @@ public final class ProfileSourcesActivity extends LocalizedActivity {
     try{
      onlineRequest=OnlineProfileImport.begin(library,url,line,name,id,result->{
       if(isDestroyed())return;boolean cancelled=onlineRequest!=null&&onlineRequest.cancelled;onlineRequest=null;
-      if(result.isEmpty())reload(cancelled?local("已取消下载，原配置保留。","Download canceled. The original profile is unchanged."):local("下载或校验未完成：请检查网络、链接、获取线路及 JSON 格式。原配置保留。","Download or validation failed. Check the network, link, download line, and JSON format. The original profile is unchanged."));else showPreview(result);
+      if(result.isEmpty()){reload(cancelled?local("已取消下载，原配置保留。","Download canceled. The original profile is unchanged."):local("下载或校验未完成：请检查网络、链接、获取线路及 JSON 格式。原配置保留。","Download or validation failed. Check the network, link, download line, and JSON format. The original profile is unchanged."));}else showPreview(result);
      });
      Intent consent=android.net.VpnService.prepare(this);
      if(consent!=null){status.setText(local("需要系统授权，才能让配置下载绕开自身 VPN；本次不会接管流量。","System permission is needed so the profile download can bypass XDial’s own VPN. This download won’t route app traffic."));startActivityForResult(consent,APPROVE_DOWNLOAD);}

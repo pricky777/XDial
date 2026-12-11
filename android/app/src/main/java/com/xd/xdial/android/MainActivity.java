@@ -77,7 +77,7 @@ public final class MainActivity extends LocalizedActivity {
   dial.show(setup||showProblem?DialView.Phase.ATTENTION:ready?DialView.Phase.CONNECTED:active?DialView.Phase.WORKING:DialView.Phase.IDLE,setup?t("取消 Tailscale 设置","Cancel Tailscale setup"):ready?t("断开连接","Disconnect"):active?t("取消连接","Cancel connection"):needsLogin?t("登录","Sign in to ")+requiredName:t("连接","Connect"));
   status.setText(setup?t("正在设置 Tailscale","Setting up Tailscale"):needsLogin&&"未连接".equals(TunnelService.state)?t("还没登录","Not signed in"):ServiceText.display(this,TunnelService.state));
   if(needsLogin){hint.setText(companySeed?t("登录公司账号后就能连接","Sign in to your company account to connect"):t("登录账号后就能连接","Sign in to your account to connect"));}signIn.setVisibility(needsLogin?View.VISIBLE:View.GONE);if(needsLogin)signIn.setText(t("登录","Sign in to ")+requiredName);
-  rate.setVisibility(ready?View.VISIBLE:View.GONE);if(ready&&home.getVisibility()==View.VISIBLE)rate.setText(traffic.sample(this,TunnelService.connectedSince));else traffic.reset();
+  rate.setVisibility(ready?View.VISIBLE:View.GONE);if(ready&&home.getVisibility()==View.VISIBLE){rate.setText(traffic.sample(this,TunnelService.connectedSince));}else traffic.reset();
  }
  private void syncDuration(){long since=TunnelService.connectedSince;hint.setVisibility(since==0?View.VISIBLE:View.GONE);hint.setText(TunnelService.active?t("轻点拨盘取消","Tap the dial to cancel"):t("轻点拨盘连接","Tap the dial to connect"));if(since==0){duration.stop();duration.setVisibility(View.GONE);}else if(duration.getVisibility()!=View.VISIBLE||duration.getBase()!=since){duration.setBase(since);duration.setVisibility(View.VISIBLE);duration.start();}}
  private void option(SettingsForm form,LinearLayout layout,String label,String key){Switch control=form.toggle(layout,label);control.setChecked(ConnectionOptions.enabled(this,key));control.setOnCheckedChangeListener((button,checked)->ConnectionOptions.set(this,key,checked));}
@@ -170,7 +170,7 @@ public final class MainActivity extends LocalizedActivity {
  private int homeOffset,settingsOffset;
  private void showSettings(boolean opened){
   if(opened==(settings.getVisibility()==View.VISIBLE))return;
-  if(opened)homeOffset=scroll.getScrollY();else settingsOffset=scroll.getScrollY();
+  if(opened){homeOffset=scroll.getScrollY();}else settingsOffset=scroll.getScrollY();
   displaySettings(opened);
  }
  private void displaySettings(boolean opened){
@@ -178,12 +178,12 @@ public final class MainActivity extends LocalizedActivity {
   if(opened)updateVpnRemoval(false);
   LinearLayout page=(LinearLayout)settings.getParent();int inset=dp(opened?16:20);page.setPadding(inset,dp(opened?8:20),inset,dp(24));boolean night=(getResources().getConfiguration().uiMode&48)==32;page.setBackgroundColor(opened?(night?0xff192226:0xffe9edef):android.graphics.Color.TRANSPARENT);
   home.setVisibility(opened?View.GONE:View.VISIBLE);settings.setVisibility(opened?View.VISIBLE:View.GONE);
-  scroll.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){public boolean onPreDraw(){
+  scroll.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){@Override public boolean onPreDraw(){
    scroll.getViewTreeObserver().removeOnPreDrawListener(this);
    if(opened==(settings.getVisibility()==View.VISIBLE)){scroll.scrollTo(0,opened?settingsOffset:homeOffset);}return true;
   }});
  }
- @Override public void onBackPressed(){if(settings.getVisibility()==View.VISIBLE)showSettings(false);else super.onBackPressed();}
+ @Override public void onBackPressed(){if(settings.getVisibility()==View.VISIBLE){showSettings(false);}else super.onBackPressed();}
  @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putBoolean("reviewingVpnRemoval",reviewingVpnRemoval);boolean opened=settings.getVisibility()==View.VISIBLE;out.putBoolean("settings",opened);out.putInt("homeOffset",opened?homeOffset:scroll.getScrollY());out.putInt("settingsOffset",opened?scroll.getScrollY():settingsOffset);out.putBoolean("expanded",expanded);}
  private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
  private String join(org.json.JSONArray values,String separator)throws Exception{
@@ -204,7 +204,7 @@ public final class MainActivity extends LocalizedActivity {
  }
  private void confirmWithoutWifi(){new AlertDialog.Builder(this).setTitle(t("Wi-Fi 自动选择不可用","Automatic Wi-Fi selection is unavailable")).setMessage(t("读取 Wi-Fi 名称需要精确位置权限和系统定位开关。继续后只能按地区判断；也可以返回设置权限或手动选择场景。","Reading Wi-Fi names requires precise location permission and Location turned on. Continue to select by region only, or go back to change permissions or choose a scenario manually."))
   .setNegativeButton(t("返回","Go back"),null).setPositiveButton(t("仅按地区继续","Continue by region only"),(d,w)->startConnection()).show();}
- @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==ConnectionAlertSettings.PERMISSION_REQUEST){alertSettings.refresh();return;}if(request==2){refreshSelection();if(connectAfterLocation){connectAfterLocation=false;if(locationAvailable())startConnection();else confirmWithoutWifi();}}}
+ @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==ConnectionAlertSettings.PERMISSION_REQUEST){alertSettings.refresh();return;}if(request==2){refreshSelection();if(connectAfterLocation){connectAfterLocation=false;if(locationAvailable()){startConnection();}else confirmWithoutWifi();}}}
  @Override protected void onActivityResult(int request,int result,Intent data) { super.onActivityResult(request,result,data); if(request==1 && result==RESULT_OK) connect(); }
  private void chooseScenario() {
   if(TunnelService.settingUp){Toast.makeText(this,t("请先结束账号设置","Finish account setup first."),Toast.LENGTH_SHORT).show();return;}
@@ -301,7 +301,7 @@ public final class MainActivity extends LocalizedActivity {
     if(secret.isEmpty()&&reuse.getAsBoolean())secret=line.optString("vpn_password");
     if(!SignInForm.validEndpoint(endpoint)||username.isEmpty()||secret.isEmpty()||(create&&name.getText().toString().trim().isEmpty()))return;
     String updated=create?Libbox.addAnyConnectScenario(original,name.getText().toString(),endpoint,username,secret):VpnAccounts.update(original,id,endpoint,username,secret);
-    store.saveIdleResource(original,updated);refreshSelection();page.dismiss();showSettings(false);Intent consent=VpnService.prepare(this);if(consent!=null)startActivityForResult(consent,1);else connect();
+    store.saveIdleResource(original,updated);refreshSelection();page.dismiss();showSettings(false);Intent consent=VpnService.prepare(this);if(consent!=null){startActivityForResult(consent,1);}else connect();
    }catch(Exception failure){error.setVisibility(View.VISIBLE);error.setText(t("无法完成登录，请检查服务器地址、当前配置和 VPN 授权。","Could not sign in. Check the server address, current configuration and VPN permission."));}});
    submit.setGravity(Gravity.CENTER);for(View control:new View[]{name,user,pass,reveal,server})if(control!=null)control.setEnabled(!locked);
    SignInForm.onChange(()->{String endpoint=server.getText().toString().trim();boolean valid=SignInForm.validEndpoint(endpoint),keep=reuse.getAsBoolean();
@@ -313,7 +313,7 @@ public final class MainActivity extends LocalizedActivity {
    server.setOnEditorActionListener((view,action,event)->{if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_NEXT){return false;}(create?name:user).requestFocus();return true;});
    pass.setImeOptions((pass.getImeOptions()&~android.view.inputmethod.EditorInfo.IME_MASK_ACTION)|android.view.inputmethod.EditorInfo.IME_ACTION_GO);pass.setOnEditorActionListener((view,action,event)->{if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO){return false;}if(submit.isEnabled()){submit.performClick();}return true;});
    EditText initial=locked?null:oldServer.trim().isEmpty()?server:oldUser.trim().isEmpty()?user:!saved?pass:null;
-   if(initial!=null)initial.requestFocus();else sheet.requestFocus();window.setGravity(Gravity.BOTTOM);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|(initial==null?WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN:WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE));
+   if(initial!=null){initial.requestFocus();}else{sheet.requestFocus();}window.setGravity(Gravity.BOTTOM);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|(initial==null?WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN:WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE));
    page.setOnDismissListener(dialog->pass.getText().clear());page.show();window.setLayout(-1,-1);
   }catch(Exception failure){Toast.makeText(this,t("无法读取账号，请重新打开配置","Could not load the account. Reopen the configuration."),Toast.LENGTH_LONG).show();}
  }

@@ -19,9 +19,9 @@ final class SignInForm {
 
  static void onChange(Runnable update,EditText... fields){
   TextWatcher watcher=new TextWatcher(){
-   public void beforeTextChanged(CharSequence text,int start,int count,int after){}
-   public void onTextChanged(CharSequence text,int start,int before,int count){}
-   public void afterTextChanged(Editable value){update.run();}
+   @Override public void beforeTextChanged(CharSequence text,int start,int count,int after){}
+   @Override public void onTextChanged(CharSequence text,int start,int before,int count){}
+   @Override public void afterTextChanged(Editable value){update.run();}
   };
   for(EditText field:fields)if(field!=null)field.addTextChangedListener(watcher);
   update.run();

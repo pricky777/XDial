@@ -56,9 +56,9 @@ public final class CloudHostForm {
   keyFields.setVisibility(View.GONE);
   form.foot(t("支持 Ubuntu 20.04+ 和 Debian 12+（amd64、arm64），需要 root 或 sudo 权限。密码和私钥仅在本机内存中用于本次设置，不会保存或写入日志。","Ubuntu 20.04+ and Debian 12+ (amd64, arm64) with root or sudo access are supported. The password and private key are used only in this device’s memory for this setup; they are never saved or logged."));
   for(EditText field:new EditText[]{address,port,user,password,key,passphrase})field.addTextChangedListener(new TextWatcher(){
-   public void beforeTextChanged(CharSequence value,int start,int count,int after){}
-   public void onTextChanged(CharSequence value,int start,int before,int count){if(field==key){keyRevision++;}changed();}
-   public void afterTextChanged(Editable value){}
+   @Override public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+   @Override public void onTextChanged(CharSequence value,int start,int before,int count){if(field==key){keyRevision++;}changed();}
+   @Override public void afterTextChanged(Editable value){}
   });
   String passwordName=t("密码","Password"),keyName=t("私钥","Private key");method.setText(passwordName);authRow.setContentDescription(authTitle+": "+passwordName);
   authRow.setOnClickListener(anchor->{
@@ -114,7 +114,7 @@ public final class CloudHostForm {
     final int length=read?count:-1;
     owner.host.runOnUiThread(()->{try{
      if(owner.keyRevision!=revision||!owner.root.isAttachedToWindow()||!owner.useKey)return;
-     if(length<0)owner.key.setError(owner.t("请选择小于 64 KiB 的可读私钥文件","Choose a readable private key smaller than 64 KiB"));else owner.key.setText(new String(bytes,0,length,StandardCharsets.UTF_8));
+     if(length<0){owner.key.setError(owner.t("请选择小于 64 KiB 的可读私钥文件","Choose a readable private key smaller than 64 KiB"));}else owner.key.setText(new String(bytes,0,length,StandardCharsets.UTF_8));
     }finally{Arrays.fill(bytes,(byte)0);}});
    }).start();
   }

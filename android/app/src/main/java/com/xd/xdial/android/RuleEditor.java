@@ -122,7 +122,7 @@ final class RuleEditor {
   boolean changed=!name.getText().toString().equals(original.optString("name"))||enabled.isChecked()!=original.optBoolean("enabled");
   changed|=domains==null?url.length()>0||format.getSelectedItemPosition()!=formatIndex(original.optString("format")):
    !domains.getText().toString().equals(lines("domains"))||!cidrs.getText().toString().equals(lines("cidrs"));
-  if(changed)commit(false);else editor.dismiss();
+  if(changed){commit(false);}else editor.dismiss();
  }
  private static int formatIndex(String value){
   String normalized=value.toLowerCase(java.util.Locale.ROOT);
@@ -199,7 +199,7 @@ final class RuleEditor {
   try{
    JSONObject next=new JSONObject(draft.toString());JSONArray rules=next.optJSONArray("rule_sets");
    if(rules==null){rules=new JSONArray();next.put("rule_sets",rules);}
-   if(delete)rules.remove(index);else if(index<0)rules.put(changes);else{
+   if(delete){rules.remove(index);}else if(index<0){rules.put(changes);}else{
     JSONObject rule=rules.getJSONObject(index);
     for(java.util.Iterator<String> keys=changes.keys();keys.hasNext();){String key=keys.next();rule.put(key,changes.get(key));}
    }

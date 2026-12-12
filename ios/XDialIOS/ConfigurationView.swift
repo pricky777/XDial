@@ -869,36 +869,21 @@ private struct LineEditorView: View {
         }
     }
 
-    private func tailscaleLineBinding<T>(
-        _ index: Int,
-        _ keyPath: WritableKeyPath<Line, T>
-    ) -> Binding<T> {
-        Binding(
-            get: { app.profile.lines[index][keyPath: keyPath] },
-            set: { newValue in
-                guard !app.hasActiveTunnel,
-                      app.profile.lines.indices.contains(index) else { return }
-                app.profile.lines[index][keyPath: keyPath] = newValue
-                app.profile.lines[index].verified = false
-                scheduleSave()
-            }
-        )
-    }
-
     private func tailscaleExitNodeBinding(_ index: Int) -> Binding<String> {
-        Binding(
-            get: { app.profile.lines[index].tailscaleExitNode },
-            set: { selected in
-                guard app.profile.lines.indices.contains(index),
-                      app.profile.lines[index].tailscaleExitNode != selected,
-                      app.updateTailscaleExitSelection(
-                          lineID: lineID,
-                          selected: selected
-                      ) else { return }
-                tailscaleExitSelectionNeedsReconnect =
-                    app.isConnected && app.tailscaleSetupLineID != lineID
-            }
-        )
+        identifiedItemBinding(
+            id: lineID,
+            in: { app.profile.lines },
+            rendered: app.profile.lines[index].tailscaleExitNode,
+            read: { $0.tailscaleExitNode }
+        ) { current, selected in
+            guard app.profile.lines[current].tailscaleExitNode != selected,
+                  app.updateTailscaleExitSelection(
+                      lineID: lineID,
+                      selected: selected
+                  ) else { return }
+            tailscaleExitSelectionNeedsReconnect =
+                app.isConnected && app.tailscaleSetupLineID != lineID
+        }
     }
 
     private func refreshTailscaleStatusIfAvailable() {
@@ -1108,15 +1093,16 @@ private struct LineEditorView: View {
     }
 
     private func lineBinding<T>(_ index: Int, _ keyPath: WritableKeyPath<Line, T>) -> Binding<T> {
-        Binding(
-            get: { app.profile.lines[index][keyPath: keyPath] },
-            set: {
-                guard !app.hasActiveTunnel,
-                      app.profile.lines.indices.contains(index) else { return }
-                app.profile.lines[index][keyPath: keyPath] = $0
-                scheduleSave()
-            }
-        )
+        identifiedItemBinding(
+            id: lineID,
+            in: { app.profile.lines },
+            rendered: app.profile.lines[index][keyPath: keyPath],
+            read: { $0[keyPath: keyPath] }
+        ) { current, value in
+            guard !app.hasActiveTunnel else { return }
+            app.profile.lines[current][keyPath: keyPath] = value
+            scheduleSave()
+        }
     }
 
     private var saveFailurePresented: Binding<Bool> {
@@ -1284,14 +1270,16 @@ private struct RuleEditorView: View {
     }
 
     private func ruleBinding<T>(_ index: Int, _ keyPath: WritableKeyPath<RuleSet, T>) -> Binding<T> {
-        Binding(
-            get: { app.profile.ruleSets[index][keyPath: keyPath] },
-            set: {
-                guard !app.hasActiveTunnel, !app.isBusy else { return }
-                app.profile.ruleSets[index][keyPath: keyPath] = $0
-                scheduleRuleSave()
-            }
-        )
+        identifiedItemBinding(
+            id: ruleSetID,
+            in: { app.profile.ruleSets },
+            rendered: app.profile.ruleSets[index][keyPath: keyPath],
+            read: { $0[keyPath: keyPath] }
+        ) { current, value in
+            guard !app.hasActiveTunnel, !app.isBusy else { return }
+            app.profile.ruleSets[current][keyPath: keyPath] = value
+            scheduleRuleSave()
+        }
     }
 
     private func loadManualValues() {
@@ -1446,7 +1434,7 @@ private struct SubscriptionEditorView: View {
                         .autocorrectionDisabled()
 
                         Button {
-                            refresh(index: index)
+                            refresh()
                         } label: {
                             if refreshing {
                                 HStack {
@@ -1510,10 +1498,9 @@ private struct SubscriptionEditorView: View {
 
                 if !app.profile.subscriptions[index].proxyGroups.isEmpty {
                     Section {
-                        ForEach(Array(app.profile.subscriptions[index].proxyGroups.indices), id: \.self) { groupIndex in
-                            let group = app.profile.subscriptions[index].proxyGroups[groupIndex]
+                        ForEach(app.profile.subscriptions[index].proxyGroups, id: \.name) { group in
                             if ["select", "selector"].contains(group.type.lowercased()) {
-                                Picker(group.name, selection: groupSelectionBinding(index, groupIndex: groupIndex)) {
+                                Picker(group.name, selection: groupSelectionBinding(for: group)) {
                                     ForEach(group.proxies, id: \.self) { member in
                                         Text(member).tag(member)
                                     }
@@ -1614,7 +1601,7 @@ private struct SubscriptionEditorView: View {
                         Spacer()
                         if !app.profile.subscriptions[index].lines.isEmpty {
                             Button(app.tr("全部测试", "Test All")) {
-                                testAllNodes(index: index)
+                                testAllNodes()
                             }
                             .disabled(!app.isConnected || !testingNodeIDs.isEmpty)
                         }
@@ -1651,65 +1638,73 @@ private struct SubscriptionEditorView: View {
     }
 
     private func subscriptionBinding<T>(_ index: Int, _ keyPath: WritableKeyPath<Subscription, T>) -> Binding<T> {
-        Binding(
-            get: { app.profile.subscriptions[index][keyPath: keyPath] },
-            set: {
-                guard !app.hasActiveTunnel, !app.isBusy else { return }
-                app.profile.subscriptions[index][keyPath: keyPath] = $0
-                app.save()
-            }
-        )
+        identifiedItemBinding(
+            id: subscriptionID,
+            in: { app.profile.subscriptions },
+            rendered: app.profile.subscriptions[index][keyPath: keyPath],
+            read: { $0[keyPath: keyPath] }
+        ) { current, value in
+            guard !app.hasActiveTunnel, !app.isBusy else { return }
+            app.profile.subscriptions[current][keyPath: keyPath] = value
+            app.save()
+        }
     }
 
-    private func groupSelectionBinding(_ subscriptionIndex: Int, groupIndex: Int) -> Binding<String> {
-        Binding(
-            get: {
-                let group = app.profile.subscriptions[subscriptionIndex].proxyGroups[groupIndex]
-                if group.proxies.contains(group.selected) { return group.selected }
-                return group.proxies.first ?? ""
-            },
-            set: { selected in
-                guard !app.isBusy, !app.hasActiveTunnel || app.isConnected else { return }
-                let groupName = app.profile.subscriptions[subscriptionIndex].proxyGroups[groupIndex].name
-                app.selectSubscriptionMember(
-                    subscriptionID: subscriptionID,
-                    groupName: groupName,
-                    selected: selected
-                ) { result in
-                    if case .failure(let error) = result {
-                        operationError = userFacingConnectionText(error.localizedDescription)
-                    } else {
-                        operationError = nil
-                    }
-                }
+    private func groupSelectionBinding(for renderedGroup: SubProxyGroup) -> Binding<String> {
+        // A refresh can rebuild the groups, so follow the group by name rather than position.
+        let groupName = renderedGroup.name
+        let rendered = Self.selectedMember(of: renderedGroup)
+        return identifiedItemBinding(
+            id: subscriptionID,
+            in: { app.profile.subscriptions },
+            rendered: rendered,
+            read: { subscription in
+                subscription.proxyGroups.first { $0.name == groupName }.map(Self.selectedMember) ?? rendered
             }
-        )
+        ) { current, selected in
+            guard !app.isBusy, !app.hasActiveTunnel || app.isConnected,
+                  app.profile.subscriptions[current].proxyGroups.contains(where: { $0.name == groupName })
+            else { return }
+            selectMember(selected, groupName: groupName)
+        }
     }
 
-    private func defaultSelectionBinding(_ subscriptionIndex: Int) -> Binding<String> {
-        Binding(
-            get: {
-                let subscription = app.profile.subscriptions[subscriptionIndex]
-                if subscription.lines.contains(where: { $0.name == subscription.selected }) {
-                    return subscription.selected
-                }
-                return subscription.lines.first?.name ?? ""
-            },
-            set: { selected in
-                guard !app.isBusy, !app.hasActiveTunnel || app.isConnected else { return }
-                app.selectSubscriptionMember(
-                    subscriptionID: subscriptionID,
-                    groupName: "__default__",
-                    selected: selected
-                ) { result in
-                    if case .failure(let error) = result {
-                        operationError = userFacingConnectionText(error.localizedDescription)
-                    } else {
-                        operationError = nil
-                    }
-                }
+    private func defaultSelectionBinding(_ index: Int) -> Binding<String> {
+        identifiedItemBinding(
+            id: subscriptionID,
+            in: { app.profile.subscriptions },
+            rendered: Self.defaultSelection(of: app.profile.subscriptions[index]),
+            read: Self.defaultSelection
+        ) { _, selected in
+            guard !app.isBusy, !app.hasActiveTunnel || app.isConnected else { return }
+            selectMember(selected, groupName: "__default__")
+        }
+    }
+
+    private func selectMember(_ selected: String, groupName: String) {
+        app.selectSubscriptionMember(
+            subscriptionID: subscriptionID,
+            groupName: groupName,
+            selected: selected
+        ) { result in
+            if case .failure(let error) = result {
+                operationError = userFacingConnectionText(error.localizedDescription)
+            } else {
+                operationError = nil
             }
-        )
+        }
+    }
+
+    private static func selectedMember(of group: SubProxyGroup) -> String {
+        if group.proxies.contains(group.selected) { return group.selected }
+        return group.proxies.first ?? ""
+    }
+
+    private static func defaultSelection(of subscription: Subscription) -> String {
+        if subscription.lines.contains(where: { $0.name == subscription.selected }) {
+            return subscription.selected
+        }
+        return subscription.lines.first?.name ?? ""
     }
 
     private func testNode(_ nodeID: String) {
@@ -1742,7 +1737,8 @@ private struct SubscriptionEditorView: View {
         }
     }
 
-    private func testAllNodes(index: Int) {
+    private func testAllNodes() {
+        guard let index = subscriptionIndex else { return }
         operationError = nil
         nodeDelays = [:]
         for line in app.profile.subscriptions[index].lines {
@@ -1756,8 +1752,8 @@ private struct SubscriptionEditorView: View {
         return .red
     }
 
-    private func refresh(index: Int) {
-        guard app.canMutateConfiguration, !refreshing else { return }
+    private func refresh() {
+        guard app.canMutateConfiguration, !refreshing, let index = subscriptionIndex else { return }
         let subscription = app.profile.subscriptions[index]
         let engine = (app.engine as? GoEngine) ?? GoEngine.shared
         refreshing = true

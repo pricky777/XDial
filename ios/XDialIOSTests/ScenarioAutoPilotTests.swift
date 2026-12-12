@@ -48,6 +48,17 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: true, onDemandArmed: false))
     }
 
+    @MainActor
+    func testPlaceMatchSurvivesOnlyAnInFlightResumeFromStandby() {
+        // ensureConfigured 先暂停按需规则，reload 可能短暂读到 disconnected，再提交启动。
+        for status in ["connecting", "disconnected", "connecting"] {
+            XCTAssertTrue(LocationScenarios.keepsMonitoring(status: status, alreadyTracking: true, resuming: true))
+            XCTAssertFalse(LocationScenarios.keepsMonitoring(status: status, alreadyTracking: false, resuming: true))
+            XCTAssertFalse(LocationScenarios.keepsMonitoring(status: status, alreadyTracking: true, resuming: false))
+        }
+        XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "disconnecting", alreadyTracking: true, resuming: true))
+    }
+
     func testPlaceEntryBoundaryAndDeparture() {
         let home = ScenarioPlace(scenarioID: "home", latitude: 0, longitude: 0)
         func fix(_ latitude: Double) -> CLLocation {

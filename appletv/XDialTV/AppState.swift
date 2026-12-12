@@ -268,6 +268,7 @@ protocol TunnelManaging: AnyObject {
     func cancelReconnectNoticeRecovery()
     /// 场景设成不需要 VPN 的 Wi-Fi。系统接管时在这些 Wi-Fi 上让 VPN 保持断开，离开后自动连接。
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String])
+    var isArmingOnDemand: Bool { get }
     #endif
     /// Tailscale 独立设置期间临时暂停系统接管。与用户开关不同，这个租约必须保留
     /// 已验收的安全启动包，并在系统偏好确认停用后才回调。
@@ -356,6 +357,7 @@ extension TunnelManaging {
     func foregroundReconnectScheduled() {}
     func cancelReconnectNoticeRecovery() {}
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {}
+    var isArmingOnDemand: Bool { false }
     #endif
     func recheckDataPath() {}
     func setSystemOnDemandSuspendedForSetup(
@@ -589,7 +591,7 @@ final class AppState: ObservableObject {
     /// 当前的「数据使用说明」版本。App Store 审核指南 5.4 要求 VPN App 在用户使用服务前
     /// 说明收集哪些数据、如何使用；用户确认之前不发起连接，也不做需要联网的自动判断。
     #if os(iOS)
-    static let dataUseNoticeVersion = 6 // 后台网速新增定位用途。
+    static let dataUseNoticeVersion = 7 // 地点匹配扩展到系统接管的待命期间。
     #else
     static let dataUseNoticeVersion = 5
     #endif
@@ -719,6 +721,7 @@ final class AppState: ObservableObject {
     private var heldStartProfileData: Data?
     private var heldStartRefresh: Task<Void, Never>?
     private var wifiVPNPolicyUpdate: Task<Void, Never>?
+    var isArmingOnDemand: Bool { tunnelManager?.isArmingOnDemand == true }
     /// 当前 Wi-Fi 被哪个场景设成不需要 VPN；不是这样的 Wi-Fi 时为空。
     var vpnOffScenarioID: String? { wifiVPNPolicy.vpnOffScenarioID(onWiFi: currentWiFi) }
     #endif

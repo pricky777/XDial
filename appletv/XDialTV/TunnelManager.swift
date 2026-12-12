@@ -1588,6 +1588,13 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     #if os(iOS)
+    /// ensureConfigured 暂停系统接管，重新加载配置时系统状态甚至会暂时回到 disconnected。
+    /// 只在确实有启动或保存操作时保留已有的地点匹配，不能把普通的 pending 当作已接管。
+    var isArmingOnDemand: Bool {
+        systemOnDemandRequested && activeStartAllowsSystemOnDemand && !systemOnDemandSuspendedForSetup
+            && (startOperationState.hasPendingOperation || onDemandSaveID != nil)
+    }
+
     /// 换成新的「不需要 VPN 的 Wi-Fi」名单。系统已经接管时立刻改写规则：正连着其中某个 Wi-Fi
     /// 的话系统会断开 VPN，离开后再连上。手动连接进行中不改，等它开启接管时自然用上新名单。
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {

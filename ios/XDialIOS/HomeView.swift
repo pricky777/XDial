@@ -214,7 +214,7 @@ struct HomeView: View {
             exitCountryViaTunnel: exitCountryViaTunnel
         )
         guard !Task.isCancelled, generation == autoPilot.networkGeneration,
-              let pick, autoScenario else { return }
+              autoScenario, let pick = app.connectionScenario(for: pick) else { return }
         let current = app.profile.activeScenarioID
         guard pick.scenarioID != current else {
             dismissedSuggestionID = nil
@@ -928,7 +928,7 @@ struct HomeView: View {
             id: scenario.id, name: scenario.name,
             summary: ScenarioDescriber.summary(for: scenario, in: app.profile, isChinese: app.language == .zh),
             symbol: ScenarioDescriber.symbol(for: scenario, in: app.profile),
-            isActive: scenario.id == app.profile.activeScenarioID,
+            isActive: scenario.id == (standbyScenario?.id ?? app.profile.activeScenarioID),
             isSwitching: scenario.id == switchingScenarioID,
             requiresConfirmation: !isIdle, tr: app.tr,
             onManualSelection: {

@@ -1670,6 +1670,43 @@ final class AppStateTests: XCTestCase {
                                            automatic: true).disconnectSSIDs, [])
     }
 
+    func testStandbyNeverReplacesAwaySelectionAndStartsTheMatchedPlace() async throws {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.systemOnDemandEnabled = true
+        app.currentWiFiSSID = { "Home" }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: true, regionScenarios: [:]) }
+        app.wifiVPNPolicyProvider = { WiFiVPNPolicy.make(profile: $0, modes: [:], automatic: true) }
+        XCTAssertNil(app.addDirectWiFiScenario(name: "Home", ssid: "Home"))
+        let home = try XCTUnwrap(app.scenarioForWiFi("Home"))
+        let pick = ScenarioAutoPick(scenarioID: home.id, reason: .wifi("Home"))
+        XCTAssertNil(app.connectionScenario(for: pick))
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { app.onDemandStandby }
+        XCTAssertTrue(app.onDemandStandby)
+        XCTAssertNil(app.connectionScenario(for: pick))
+        XCTAssertEqual(app.profile.activeScenarioID, "test-scenario")
+        XCTAssertNil(app.connectionScenario(for: nil))
+
+        // 模拟升级前已保存了直连场景；仅靠地点匹配的目标不在旧目录中。
+        XCTAssertTrue(app.selectScenario(home.id))
+        app.scenarioAutoPolicyProvider = { profile in
+            var policy = ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
+            policy.placeMatch = .init(scenarioID: "test-scenario", expires: Date().addingTimeInterval(600))
+            return policy
+        }
+        app.wifiVPNPolicyProvider = {
+            WiFiVPNPolicy.make(profile: $0, modes: [:], automatic: true, placeScenarioID: "test-scenario")
+        }
+        app.updateScenarioAutoPolicy()
+        XCTAssertEqual(manager.startCallCount, 1)
+        XCTAssertEqual(manager.lastProfile?.activeScenarioID, "test-scenario")
+        XCTAssertNotNil(manager.lastAnyConnect)
+        XCTAssertTrue(manager.disconnectSSIDs.isEmpty)
+    }
+
     func testQuickHomeRejectsDuplicatesAndLossyWiFiNames() {
         let app = AppState(engine: NoopTunnelEngine(), persistence: makePersistence())
         app.profile = configuredProfile()

@@ -12,6 +12,21 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertNil(state.currentPick)
     }
 
+    func testStandbyMatchesStayOutOfTunnelSwitchesAndOldCatalogsStillDecode() throws {
+        let rule = try JSONDecoder().decode(ScenarioAutoPolicy.WiFiRule.self,
+            from: Data(#"{"scenario_id":"home","ssids":["Home"]}"#.utf8))
+        let old = ScenarioAutoPolicy(enabled: true, wifiRules: [rule], regionScenarios: [:], scenarioIDs: ["home", "away"])
+        let wifi = ScenarioAutoDecision.wifiPick(ssid: "Home", rules: old.wifiRules)
+        XCTAssertFalse(old.waitsOnWiFi(wifi, place: nil))
+        var marked = old
+        marked.wifiRules[0].standby = true
+        let decoded = try JSONDecoder().decode(ScenarioAutoPolicy.self, from: JSONEncoder().encode(marked))
+        XCTAssertFalse(old.hasSameRules(as: decoded))
+        XCTAssertTrue(decoded.waitsOnWiFi(wifi, place: nil))
+        XCTAssertFalse(decoded.waitsOnWiFi(nil, place: nil))
+        XCTAssertFalse(decoded.waitsOnWiFi(wifi, place: .init(scenarioID: "away", reason: .place)))
+    }
+
     func testPlaceRenewalPreservesRulesButDepartureAndDisableInvalidateThem() {
         let now = Date()
         var original = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["home", "away"])

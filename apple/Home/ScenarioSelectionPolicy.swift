@@ -6,10 +6,12 @@ struct ScenarioAutoPolicy: Codable, Equatable, Sendable {
     struct WiFiRule: Codable, Equatable, Sendable {
         let scenarioID: String
         let ssids: [String]
+        /// 仅用于按需场景目录。旧目录缺失这个字段时沿用原来的连接行为。
+        var standby: Bool? = nil
 
         enum CodingKeys: String, CodingKey {
             case scenarioID = "scenario_id"
-            case ssids
+            case ssids, standby
         }
     }
 
@@ -24,6 +26,13 @@ struct ScenarioAutoPolicy: Codable, Equatable, Sendable {
         guard enabled, let placeMatch, placeMatch.expires > now,
               scenarioIDs.contains(placeMatch.scenarioID) else { return nil }
         return .init(scenarioID: placeMatch.scenarioID, reason: .place)
+    }
+
+    /// 系统准备断开时，扩展不能抢先切到直连场景并把它写成下次启动的配置。
+    func waitsOnWiFi(_ pick: ScenarioAutoPick?, place: ScenarioAutoPick?) -> Bool {
+        guard enabled, let pick, case .wifi = pick.reason,
+              place == nil || place?.scenarioID == pick.scenarioID else { return false }
+        return wifiRules.first(where: { $0.scenarioID == pick.scenarioID })?.standby == true
     }
 
     /// Compare rule identity separately from the lease freshness checked at commit.

@@ -2798,7 +2798,12 @@ extension PacketTunnelProvider {
             return
         }
         let ssidRead = !(ssid?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        var pick = place ?? ScenarioAutoDecision.wifiPick(ssid: ssid, rules: policy.wifiRules)
+        let wifi = ScenarioAutoDecision.wifiPick(ssid: ssid, rules: policy.wifiRules)
+        if policy.waitsOnWiFi(wifi, place: place) {
+            completion(currentScenarioState())
+            return
+        }
+        var pick = place ?? wifi
         var exit: ScenarioSurveyRecord.ExitLookup = .notNeeded
         let networkToken = ScenarioNetworkIdentity.diagnosticToken(path: network, ssid: ssid)
         var evidence = RegionProbeEvidence()
@@ -2928,9 +2933,12 @@ extension PacketTunnelProvider {
     private func preferredColdStartBundle(for bundle: StartBundle) -> StartBundle? {
         guard bundle.fromSecureEnvelope,
               case .available(let catalog) = ScenarioSwitchCatalogStore.load(),
-              catalog.policy.enabled,
-              let pick = ScenarioAutoDecision.wifiPick(ssid: readCurrentSSID(), rules: catalog.policy.wifiRules),
-              pick.scenarioID != bundle.scenarioID,
+              catalog.policy.enabled else { return nil }
+        let ssid = readCurrentSSID()
+        let wifi = ScenarioAutoDecision.wifiPick(ssid: ssid, rules: catalog.policy.wifiRules)
+        let place = catalog.policy.placePick()
+        guard !catalog.policy.waitsOnWiFi(wifi, place: place),
+              let pick = place ?? wifi, pick.scenarioID != bundle.scenarioID,
               let data = catalog.entries[pick.scenarioID],
               let envelope = try? JSONDecoder().decode(OnDemandStartEnvelope.self, from: data),
               let preferred = StartBundle.from(envelope: envelope, fromSecureEnvelope: true),
@@ -2938,7 +2946,7 @@ extension PacketTunnelProvider {
         updateScenarioState { state in
             state.lastPick = pick
             state.lastSurvey = ScenarioSurveyRecord(
-                at: Date(), ssidRead: true, ssidMatched: true, exit: .notNeeded, picked: true, byTunnel: true
+                at: Date(), ssidRead: ssid != nil, ssidMatched: place == nil, exit: .notNeeded, picked: true, byTunnel: true
             )
         }
         return preferred

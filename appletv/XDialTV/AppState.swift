@@ -642,6 +642,9 @@ final class AppState: ObservableObject {
             // 挂起或终止，必须在调用系统配置前把用户意图同步落盘。
             persistence.defaults.synchronize()
             tunnelManager?.setSystemOnDemandEnabled(systemOnDemandEnabled)
+            #if os(iOS)
+            if oldValue != systemOnDemandEnabled { publishScenarioPolicy() }
+            #endif
         }
     }
     @Published private(set) var systemOnDemandState: SystemOnDemandState = .disabled
@@ -3422,10 +3425,33 @@ extension AppState {
         generation == tunnelScenarioGeneration && isConnected && !disconnectRequested
     }
 
+    /// 待命标记由现有场景决策派生，不另存 Wi-Fi 偏好。写入目录后扩展也能区分
+    /// 「这个场景只用于待命」和「需要在隧道内切换到这个场景」。
+    private func scenarioPolicy(for base: Profile) -> ScenarioAutoPolicy? {
+        guard var policy = scenarioAutoPolicyProvider?(base) else { return nil }
+        if systemOnDemandEnabled, policy.enabled {
+            let standby = Set(wifiVPNPolicy.scenarios.filter(\.vpnOff).map(\.id))
+            for index in policy.wifiRules.indices where standby.contains(policy.wifiRules[index].scenarioID) {
+                policy.wifiRules[index].standby = true
+            }
+        }
+        return policy
+    }
+
+    /// 自动判断只为真正要连接的场景改写默认选择。待命场景在主屏单独显示，
+    /// 不得替换离开后要用的启动包。手动选择不经过此判断。
+    func connectionScenario(for pick: ScenarioAutoPick?) -> ScenarioAutoPick? {
+        if onDemandStandby { return nil }
+        let policy = scenarioPolicy(for: profile)
+        let place = policy?.placePick()
+        if policy?.waitsOnWiFi(pick, place: place) == true { return nil }
+        return place ?? pick
+    }
+
     /// 连接成功后，为可能被自动选中的场景生成启动包，交给 VPN 扩展备用。
     func refreshScenarioCatalog() {
         guard let tunnelManager, let snapshot = runningProfileSnapshot,
-              let policy = scenarioAutoPolicyProvider?(snapshot) else { return }
+              let policy = scenarioPolicy(for: snapshot) else { return }
         let inputs = scenarioCatalogInputs(base: snapshot, policy: policy)
         scenarioCatalogTask?.cancel()
         scenarioCatalogTask = Task { @MainActor [weak self] in
@@ -3445,8 +3471,12 @@ extension AppState {
     /// 「自动」开关变了：扩展马上按新规则行事，关掉以后不会再自动切换。
     func updateScenarioAutoPolicy() {
         updateWiFiVPNPolicy()
+        publishScenarioPolicy()
+    }
+
+    private func publishScenarioPolicy() {
         guard let tunnelManager,
-              let policy = scenarioAutoPolicyProvider?(runningProfileSnapshot ?? profile) else { return }
+              let policy = scenarioPolicy(for: runningProfileSnapshot ?? profile) else { return }
         _ = tunnelManager.updateScenarioCatalogPolicy(policy)
     }
 
@@ -3468,12 +3498,22 @@ extension AppState {
         wifiVPNPolicyUpdate = nil
         let policy = wifiVPNPolicyProvider?(profile) ?? .empty
         let leavesStandby = onDemandStandby && policy.vpnOffScenarioID(onWiFi: currentWiFi) == nil
-        if policy != wifiVPNPolicy { wifiVPNPolicy = policy }
+        if policy != wifiVPNPolicy {
+            wifiVPNPolicy = policy
+            publishScenarioPolicy()
+        }
         if leavesStandby {
             // 在不需要 VPN 的 Wi-Fi 上待命，而这个 Wi-Fi 现在需要 VPN 了（关了「自动」、手动选了场景、
             // 场景加了代理路由等）：按现在的配置连接。连接进行中不改系统规则，系统不会抢先用待命时的
             // 旧启动包连上；连不了时停掉系统接管。
-            if canConnect { connect(origin: .configurationChange) }
+            // 地点可能刚刚命中，待命目录中还没有它。直接用命中的场景准备这次连接，
+            // 让正常启动流程补齐资源；不能指望连接后用只读缓存切过去。
+            var selected = true
+            if let automatic = scenarioPolicy(for: profile), automatic.enabled,
+               let target = automatic.placePick() ?? ScenarioAutoDecision.wifiPick(ssid: currentWiFi, rules: automatic.wifiRules) {
+                selected = selectScenario(target.scenarioID)
+            }
+            if selected && canConnect { connect(origin: .configurationChange) }
             if !isBusy && !hasActiveTunnel { disconnect() }
         }
         tunnelManager?.setSystemOnDemandDisconnectSSIDs(policy.disconnectSSIDs)
@@ -3522,7 +3562,7 @@ extension AppState {
         // 这里只看系统接管，隧道是否真的没在运行等下面稍后再确认。
         guard systemOnDemandState == .active, let tunnelManager,
               let data = runtimeProfileData(profile), data != heldStartProfileData,
-              let policy = scenarioAutoPolicyProvider?(profile) else { return }
+              let policy = scenarioPolicy(for: profile) else { return }
         let inputs = scenarioCatalogInputs(base: profile, policy: policy)
         let activeScenarioID = profile.activeScenarioID
         heldStartRefresh = Task { @MainActor [weak self] in
@@ -3568,7 +3608,7 @@ extension AppState {
     func switchScenarioInTunnel(to id: String) async -> InTunnelScenarioSwitchResult {
         guard let tunnelManager, isConnected, !disconnectRequested, runningProfileSnapshot != nil,
               !isSwitchingScenarioInTunnel,
-              let policy = scenarioAutoPolicyProvider?(profile) else { return .unavailable }
+              let policy = scenarioPolicy(for: profile) else { return .unavailable }
         guard let scenario = profile.scenarios.first(where: { $0.id == id }) else { return .failed }
         scenarioSwitchFailure = nil
         let issues = configurationIssues(for: scenario)

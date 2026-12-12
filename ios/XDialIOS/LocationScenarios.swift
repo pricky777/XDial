@@ -52,7 +52,12 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     @Published private(set) var precise = true
     @Published private(set) var failed = false
-    private(set) var match: ScenarioAutoPolicy.PlaceMatch?
+    private var match: ScenarioAutoPolicy.PlaceMatch?
+    private var awaitingInitialProfile = false
+    var currentMatch: ScenarioAutoPolicy.PlaceMatch? {
+        guard let match, match.expires > Date() else { return nil }
+        return match
+    }
     private weak var app: AppState?
     private var subscriptions: Set<AnyCancellable> = []
     private var tracking = false
@@ -69,6 +74,22 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         self.app = app
         authorization = manager.authorizationStatus
         precise = manager.accuracyAuthorization == .fullAccuracy
+        // 只复用已获授权且仍然有效的本机匹配，不启动后台定位、不延长有效期。
+        // 初次异步读系统配置前，状态暂时是未连接，不能据此删除尚有效的匹配。
+        if canUseSavedPlaces, app.systemOnDemandEnabled, !eligiblePlaces.isEmpty,
+           case .available(let catalog) = ScenarioSwitchCatalogStore.load() {
+            match = Self.restorableMatch(in: catalog.policy, savedIDs: Set(eligiblePlaces.map(\.scenarioID)))
+            if match != nil {
+                awaitingInitialProfile = true
+                app.$helperInstalled.dropFirst().prefix(1)
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] _ in
+                        self?.awaitingInitialProfile = false
+                        self?.reconcile()
+                    }
+                    .store(in: &subscriptions)
+            }
+        }
         manager.delegate = self
         renewalManager.delegate = self
         renewalManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
@@ -131,6 +152,18 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         return places.filter { ids.contains($0.scenarioID) }
     }
 
+    private var canUseSavedPlaces: Bool {
+        enabled && app?.dataUseNoticeAccepted == true && ScenarioAutoPilot.isAutoEnabled && precise
+            && (authorization == .authorizedWhenInUse || authorization == .authorizedAlways)
+    }
+
+    static func restorableMatch(
+        in policy: ScenarioAutoPolicy, savedIDs: Set<String>, at now: Date = Date()
+    ) -> ScenarioAutoPolicy.PlaceMatch? {
+        guard let pick = policy.placePick(at: now), savedIDs.contains(pick.scenarioID) else { return nil }
+        return policy.placeMatch
+    }
+
     private var shouldMonitor: Bool {
         enabled && app?.dataUseNoticeAccepted == true
             && Self.keepsMonitoring(
@@ -175,7 +208,11 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
             && (status == "connected" || (tracking && status == "reconnecting"))
         let background = monitor || backgroundSpeed
         let want = background || (saving != nil && authorized)
-        if !monitor || !eligiblePlaces.contains(where: { $0.scenarioID == match?.scenarioID }) { publish(nil) }
+        let loading = awaitingInitialProfile && canUseSavedPlaces && app?.systemOnDemandEnabled == true
+        if (!monitor && !loading) || currentMatch == nil
+            || !eligiblePlaces.contains(where: { $0.scenarioID == match?.scenarioID }) {
+            publish(nil)
+        }
         manager.allowsBackgroundLocationUpdates = background
         manager.desiredAccuracy = monitor || saving != nil ? kCLLocationAccuracyHundredMeters : kCLLocationAccuracyKilometer
         if want && !tracking && UIApplication.shared.applicationState == .active {

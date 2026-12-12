@@ -19,20 +19,21 @@ enum MobileAppRuntime {
                 enabled: ScenarioAutoPilot.isAutoEnabled,
                 regionScenarios: MobileSeed.bundled?.regionScenarios ?? [:]
             )
-            policy.placeMatch = LocationScenarios.shared.match
+            policy.placeMatch = LocationScenarios.shared.currentMatch
             return policy
         }
         // 哪些 Wi-Fi 不需要 VPN：跟着「自动」开关和各场景的设置走，写进系统按需规则。
         // 位置场景命中时扩展优先选它，名单也以它为准；地点变化时 LocationScenarios 会触发重算。
-        // 命中过期但还没清掉时仍按命中算，最多让 VPN 多连一会儿。
         state.wifiVPNPolicyProvider = { profile in
             WiFiVPNPolicy.make(
                 profile: profile,
                 modes: WiFiVPNModes.load(),
                 automatic: ScenarioAutoPilot.isAutoEnabled,
-                placeScenarioID: LocationScenarios.shared.match?.scenarioID
+                placeScenarioID: LocationScenarios.shared.currentMatch?.scenarioID
             )
         }
+        // 后台快捷指令可能先于窗口启动。先恢复有效的地点，再按当前场景同步系统规则。
+        LocationScenarios.shared.attach(state)
         state.updateWiFiVPNPolicy()
         scenarioStateObserver = DarwinNotificationObserver(
             name: TunnelScenarioStateStore.changedNotification

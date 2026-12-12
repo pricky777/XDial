@@ -391,6 +391,31 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertFalse(AppUpdateRecoveryMarker.isPending(defaults: defaults, now: now))
     }
 
+    func testDeferredStandbyEnvelopeIsOnlyUsedForTheActiveColdStart() throws {
+        let deferred = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: ["scenario_id": "away", "preparation_profile": "{\"active_scenario_id\":\"away\"}"],
+            configJSON: "{}"
+        )
+        let ready = OnDemandStartEnvelope(
+            transport: "standalone", parameters: ["scenario_id": "other"], configJSON: "{\"route\":{}}"
+        )
+        var held = TunnelManager.ScenarioCatalogGeneration()
+        held.include(deferred, scenarioID: "away", heldScenarioID: "away")
+        XCTAssertEqual(held.startupEnvelope, deferred)
+        XCTAssertTrue(held.entries.isEmpty)
+        held.include(ready, scenarioID: "other", heldScenarioID: "away")
+        XCTAssertEqual(held.startupEnvelope, deferred)
+        XCTAssertNil(held.entries["away"])
+        let entry = try XCTUnwrap(held.entries["other"])
+        XCTAssertEqual(try JSONDecoder().decode(OnDemandStartEnvelope.self, from: entry), ready)
+
+        var live = TunnelManager.ScenarioCatalogGeneration()
+        live.include(deferred, scenarioID: "away", heldScenarioID: nil)
+        XCTAssertTrue(live.entries.isEmpty)
+        XCTAssertNil(live.startupEnvelope)
+    }
+
     func testNeedsPreparationDetectsDeferredConfigAndPurgedLocalRuleSets() {
         let localA = "/private/var/mobile/Containers/Shared/AppGroup/TEST/Library/Caches/xdial-rule-sets/a.srs"
         let localB = "/private/var/mobile/Containers/Shared/AppGroup/TEST/Library/Caches/xdial-rule-sets/b.srs"

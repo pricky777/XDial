@@ -4545,7 +4545,7 @@ final class DataUseNoticeTests: XCTestCase {
         defer { for (key, value) in zip(keys, original) { defaults.set(value, forKey: key) } }
         for key in keys { defaults.set(true, forKey: key) }
 
-        for previousVersion in [4, 5] {
+        for previousVersion in [4, 5, 6] {
             let persistence = makePersistence(accepted: false)
             persistence.defaults.set(previousVersion, forKey: persistence.dataUseNoticeKey)
             let (app, engine, _) = makeApp(persistence)

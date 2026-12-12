@@ -3428,14 +3428,25 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
     private struct ScenarioCatalogBuild: Sendable {
         var revision: String?
+        var startupEnvelope: OnDemandStartEnvelope?
         /// 有场景这次没生成、之后可能成功（缓存里缺资源、网络暂时不通）。
         var retryLater = false
     }
 
-    private enum CatalogStartSession: Sendable {
-        case ready(StartSession)
-        case retryLater
-        case unavailable
+    /// 系统冷启动可以在接管流量前补资源。运行中的隧道只接受能立即使用的场景。
+    struct ScenarioCatalogGeneration: Sendable {
+        private(set) var entries: [String: Data] = [:]
+        private(set) var startupEnvelope: OnDemandStartEnvelope?
+
+        mutating func include(_ envelope: OnDemandStartEnvelope, scenarioID: String, heldScenarioID: String?) {
+            guard envelope.isValid else { return }
+            if scenarioID == heldScenarioID { startupEnvelope = envelope }
+            guard !OnDemandStartEnvelope.needsPreparation(
+                configJSON: envelope.configJSON,
+                preparationProfile: envelope.parameters["preparation_profile"] ?? ""
+            ), let data = try? JSONEncoder().encode(envelope) else { return }
+            entries[scenarioID] = data
+        }
     }
 
     /// 目录条目要能在隧道里直接切换，只收现成的配置：先只用已缓存的资源生成；preparingUncached 时
@@ -3444,7 +3455,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         for input: ScenarioCatalogInput,
         basePath: String,
         preparingUncached: Bool
-    ) -> CatalogStartSession {
+    ) -> StartSession? {
         let generate = { (cachedOnly: Bool) in
             generateStartSession(
                 profileJSON: input.profileJSON,
@@ -3455,26 +3466,17 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 cachedOnly: cachedOnly
             )
         }
-        if case .success(let session) = generate(true) { return .ready(session) }
-        guard preparingUncached else { return .retryLater }
-        switch generate(false) {
-        case .success(let session):
-            // 网络暂时不通时拿到的是留给扩展冷启动时准备的空配置，不能直接用来切换。
-            let pending = OnDemandStartEnvelope.needsPreparation(
-                configJSON: session.configJSON,
-                preparationProfile: session.parameters["preparation_profile"] ?? ""
-            )
-            return pending ? .retryLater : .ready(session)
-        case .failure:
-            return .unavailable
-        }
+        if case .success(let session) = generate(true) { return session }
+        guard preparingUncached, case .success(let session) = generate(false) else { return nil }
+        return session
     }
 
     private func buildScenarioCatalog(
         inputs: [ScenarioCatalogInput],
         policy: ScenarioAutoPolicy,
         keepingOthers: Bool,
-        preparingUncached: Bool
+        preparingUncached: Bool,
+        heldScenarioID: String? = nil
     ) async -> ScenarioCatalogBuild {
         let basePath = XDialIdentity.sharedWritableContainerURL(appGroup: kAppGroupIdentifier)?.path ?? ""
         guard !basePath.isEmpty, !inputs.isEmpty else { return ScenarioCatalogBuild() }
@@ -3482,29 +3484,19 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         // 生成和连接共用一条串行队列。这次构建作废（例如待命时用户马上要连接）后不再为剩下的
         // 场景生成或下载，免得新连接排在一串过时的下载后面。
         let cancellation = ConfigGenerationCancellation()
-        let generated: (entries: [String: Data], retryLater: Bool) = await withTaskCancellationHandler {
+        let generated: ScenarioCatalogGeneration = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 Self.configGenerationQueue.submit {
-                    var entries: [String: Data] = [:]
-                    var retryLater = false
+                    var result = ScenarioCatalogGeneration()
                     for input in inputs.prefix(ScenarioSwitchCatalog.maxEntries) {
                         if cancellation.isCancelled {
-                            retryLater = true
                             appLog("scenario catalog: build cancelled")
                             break
                         }
-                        let session: StartSession
-                        switch Self.catalogStartSession(
+                        guard let session = Self.catalogStartSession(
                             for: input, basePath: basePath, preparingUncached: preparingUncached
-                        ) {
-                        case .ready(let ready):
-                            session = ready
-                        case .retryLater:
-                            retryLater = true
-                            appLog("scenario catalog: skipped \(input.scenarioID), resources not ready")
-                            continue
-                        case .unavailable:
-                            appLog("scenario catalog: skipped \(input.scenarioID), config generation failed")
+                        ) else {
+                            appLog("scenario catalog: skipped \(input.scenarioID), session unavailable")
                             continue
                         }
                         var parameters = session.parameters
@@ -3520,10 +3512,9 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                             parameters: parameters,
                             configJSON: session.configJSON
                         )
-                        guard envelope.isValid, let data = try? JSONEncoder().encode(envelope) else { continue }
-                        entries[input.scenarioID] = data
+                        result.include(envelope, scenarioID: input.scenarioID, heldScenarioID: heldScenarioID)
                     }
-                    continuation.resume(returning: (entries, retryLater))
+                    continuation.resume(returning: result)
                 }
             }
         } onCancel: {
@@ -3531,9 +3522,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
         let entries = generated.entries
         // 缺少任一输入对应的启动包时，待命刷新不能把整个目录记为已备齐。
-        var build = ScenarioCatalogBuild(retryLater: generated.retryLater || entries.count != inputs.count)
+        var build = ScenarioCatalogBuild(retryLater: entries.count != inputs.count)
         guard let policy = scenarioCatalogBuildState.policyForCompletion(buildID, cancelled: Task.isCancelled),
-              !entries.isEmpty else { return build }
+              heldScenarioID == nil || holdsSystemStartPackage,
+              !entries.isEmpty || generated.startupEnvelope != nil else { return build }
         var merged = entries
         if keepingOthers, case .available(let existing) = ScenarioSwitchCatalogStore.load() {
             for (scenarioID, entry) in existing.entries
@@ -3551,6 +3543,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
         appLog("scenario catalog: saved \(entries.count) scenario(s)")
         build.revision = catalog.revision
+        build.startupEnvelope = generated.startupEnvelope
         return build
     }
 
@@ -3565,13 +3558,11 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     ) async -> Bool {
         guard holdsSystemStartPackage else { return false }
         let build = await buildScenarioCatalog(
-            inputs: inputs, policy: policy, keepingOthers: false, preparingUncached: preparingUncached
+            inputs: inputs, policy: policy, keepingOthers: false, preparingUncached: preparingUncached,
+            heldScenarioID: activeScenarioID
         )
-        guard build.revision != nil, holdsSystemStartPackage,
-              case .available(let catalog) = ScenarioSwitchCatalogStore.load(),
-              let data = catalog.entries[activeScenarioID],
-              let envelope = try? JSONDecoder().decode(OnDemandStartEnvelope.self, from: data),
-              envelope.isValid,
+        guard !Task.isCancelled, build.revision != nil, holdsSystemStartPackage,
+              let envelope = build.startupEnvelope,
               OnDemandStartEnvelopeStore.save(envelope) == errSecSuccess else { return false }
         pendingOnDemandEnvelope = envelope
         if let rawPlan = envelope.parameters["acceptance_plan"],

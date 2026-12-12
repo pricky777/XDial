@@ -30,6 +30,19 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertTrue(decoded.waitsOnWiFi(wifi, place: decoded.placePick(at: expiry.addingTimeInterval(1))))
     }
 
+    @MainActor
+    func testBackgroundLaunchRestoresOnlyLiveLocalPlaceWithoutRenewing() {
+        let now = Date()
+        let saved = ScenarioAutoPolicy.PlaceMatch(scenarioID: "away", expires: now.addingTimeInterval(10))
+        var policy = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["away"])
+        policy.placeMatch = saved
+        XCTAssertEqual(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: now), saved)
+        XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: [], at: now))
+        XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: saved.expires))
+        policy.enabled = false
+        XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: now))
+    }
+
     func testPlaceRenewalPreservesRulesButDepartureAndDisableInvalidateThem() {
         let now = Date()
         var original = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["home", "away"])

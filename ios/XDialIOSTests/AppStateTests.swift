@@ -1705,6 +1705,17 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(manager.lastProfile?.activeScenarioID, "test-scenario")
         XCTAssertNotNil(manager.lastAnyConnect)
         XCTAssertTrue(manager.disconnectSSIDs.isEmpty)
+
+        // 系统规则仍保留地点优先时的结果。地点已过期时，原本待命的 Wi-Fi
+        // 也不能把下一次离开后的默认场景改成全直连。
+        XCTAssertEqual(app.connectionScenario(for: pick)?.scenarioID, "test-scenario")
+        app.scenarioAutoPolicyProvider = { profile in
+            var policy = ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
+            policy.placeMatch = .init(scenarioID: "test-scenario", expires: .distantPast)
+            return policy
+        }
+        XCTAssertNil(app.connectionScenario(for: pick))
+        XCTAssertEqual(app.profile.activeScenarioID, "test-scenario")
     }
 
     func testQuickHomeRejectsDuplicatesAndLossyWiFiNames() {
@@ -1773,7 +1784,7 @@ final class AppStateTests: XCTestCase {
 
     private static let officeTurnsVPNOff = WiFiVPNPolicy(
         disconnectSSIDs: ["Office"],
-        scenarios: [.init(id: "test-scenario", mode: "auto", wifi: ["Office"], directOnly: true, vpnOff: true)]
+        scenarios: [.init(id: "test-scenario", mode: "auto", wifi: ["Office"], directOnly: true, standby: true, vpnOff: true)]
     )
 
     private func waitUntil(_ condition: () -> Bool) async {

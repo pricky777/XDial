@@ -3430,7 +3430,8 @@ extension AppState {
     private func scenarioPolicy(for base: Profile) -> ScenarioAutoPolicy? {
         guard var policy = scenarioAutoPolicyProvider?(base) else { return nil }
         if systemOnDemandEnabled, policy.enabled {
-            let standby = Set(wifiVPNPolicy.scenarios.filter(\.vpnOff).map(\.id))
+            // 扩展运行时 App 可能已经退出。地点匹配的有效期由扩展在每次判断时核对。
+            let standby = Set(wifiVPNPolicy.scenarios.filter(\.standby).map(\.id))
             for index in policy.wifiRules.indices where standby.contains(policy.wifiRules[index].scenarioID) {
                 policy.wifiRules[index].standby = true
             }

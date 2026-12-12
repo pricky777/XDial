@@ -18,13 +18,15 @@ struct WiFiVPNPolicy: Decodable, Equatable, Sendable {
         let wifi: [String]
         /// 场景用到的出口全部是直连。
         let directOnly: Bool
+        /// 场景自身是否在这些 Wi-Fi 上待命，供扩展在地点匹配过期后判断。
+        let standby: Bool
         /// 在这些 Wi-Fi 上系统让 VPN 保持断开。
         let vpnOff: Bool
 
         var vpnMode: WiFiVPNMode { WiFiVPNMode(rawValue: mode) ?? .auto }
 
         enum CodingKeys: String, CodingKey {
-            case id, mode, wifi
+            case id, mode, wifi, standby
             case directOnly = "direct_only"
             case vpnOff = "vpn_off"
         }

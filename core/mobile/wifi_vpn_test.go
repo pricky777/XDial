@@ -58,8 +58,8 @@ func TestWiFiVPNPolicyTurnsVPNOffOnlyWhereScenarioIsDirect(t *testing.T) {
 		t.Fatalf("disconnect SSIDs %v, want %v", policy.DisconnectSSIDs, want)
 	}
 	want := []wifiVPNScenario{
-		{ID: "office", Mode: "auto", WiFi: []string{"Office", "Office-5G"}, DirectOnly: true, VPNOff: true},
-		{ID: "lab", Mode: "off", WiFi: []string{"Lab"}, DirectOnly: false, VPNOff: true},
+		{ID: "office", Mode: "auto", WiFi: []string{"Office", "Office-5G"}, DirectOnly: true, Standby: true, VPNOff: true},
+		{ID: "lab", Mode: "off", WiFi: []string{"Lab"}, DirectOnly: false, Standby: true, VPNOff: true},
 		{ID: "cafe", Mode: "keep", WiFi: []string{"Cafe"}, DirectOnly: true, VPNOff: false},
 		{ID: "home", Mode: "auto", WiFi: []string{"Home"}, DirectOnly: false, VPNOff: false},
 		{ID: "draft", Mode: "auto", WiFi: []string{"Draft"}, DirectOnly: false, VPNOff: false},
@@ -81,6 +81,9 @@ func TestWiFiVPNPolicyFollowsTheScenarioAPlaceSelects(t *testing.T) {
 	for _, scenario := range home.Scenarios {
 		if scenario.VPNOff {
 			t.Fatalf("scenario %q turns the VPN off while a place selects home", scenario.ID)
+		}
+		if want := scenario.ID == "office" || scenario.ID == "lab"; scenario.Standby != want {
+			t.Fatalf("place changed standby eligibility for %q: got %v, want %v", scenario.ID, scenario.Standby, want)
 		}
 	}
 	// The selected scenario's own Wi-Fi still follows its setting.

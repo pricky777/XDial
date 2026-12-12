@@ -20,11 +20,14 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertFalse(old.waitsOnWiFi(wifi, place: nil))
         var marked = old
         marked.wifiRules[0].standby = true
+        let expiry = Date()
+        marked.placeMatch = .init(scenarioID: "away", expires: expiry)
         let decoded = try JSONDecoder().decode(ScenarioAutoPolicy.self, from: JSONEncoder().encode(marked))
         XCTAssertFalse(old.hasSameRules(as: decoded))
         XCTAssertTrue(decoded.waitsOnWiFi(wifi, place: nil))
         XCTAssertFalse(decoded.waitsOnWiFi(nil, place: nil))
-        XCTAssertFalse(decoded.waitsOnWiFi(wifi, place: .init(scenarioID: "away", reason: .place)))
+        XCTAssertFalse(decoded.waitsOnWiFi(wifi, place: decoded.placePick(at: expiry.addingTimeInterval(-1))))
+        XCTAssertTrue(decoded.waitsOnWiFi(wifi, place: decoded.placePick(at: expiry.addingTimeInterval(1))))
     }
 
     func testPlaceRenewalPreservesRulesButDepartureAndDisableInvalidateThem() {

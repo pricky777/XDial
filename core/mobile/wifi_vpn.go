@@ -21,6 +21,7 @@ type wifiVPNScenario struct {
 	Mode       string   `json:"mode"`
 	WiFi       []string `json:"wifi"`
 	DirectOnly bool     `json:"direct_only"`
+	Standby    bool     `json:"standby"`
 	VPNOff     bool     `json:"vpn_off"`
 }
 
@@ -82,9 +83,10 @@ func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool, placeScenarioI
 			WiFi:       owned,
 			DirectOnly: config.ScenarioRoutesOnlyDirect(profile, scenario),
 		}
-		entry.VPNOff = automatic && len(owned) > 0 &&
-			(mode == WiFiVPNOff || (mode == WiFiVPNAuto && entry.DirectOnly)) &&
-			(place == "" || place == scenario.ID)
+		// The extension can outlive a place match. Keep the underlying Wi-Fi
+		// decision in its catalog even when the current place takes precedence.
+		entry.Standby = len(owned) > 0 && (mode == WiFiVPNOff || (mode == WiFiVPNAuto && entry.DirectOnly))
+		entry.VPNOff = automatic && entry.Standby && (place == "" || place == scenario.ID)
 		if entry.VPNOff {
 			policy.DisconnectSSIDs = append(policy.DisconnectSSIDs, owned...)
 		}

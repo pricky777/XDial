@@ -100,11 +100,11 @@ final class MobileIntentHost: XDialIntentHosting {
             .combineLatest(app.engine.statusPublisher, app.$systemOnDemandState)
             .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
             .sink { [weak self] profile, status, onDemand in
-                // 与 AppState.waitingForNetwork 相同：系统接管开着、隧道没在运行。
+                // 系统因 Wi-Fi 规则断开隧道期间，控制中心仍可取消自动连接。
                 self?.publishSnapshot(
                     profile: profile,
                     status: status,
-                    autoConnectArmed: status == "disconnected" && onDemand == .active
+                    autoConnectArmed: onDemand == .active && (status == "disconnected" || status == "disconnecting")
                 )
             }
             .store(in: &subscriptions)
@@ -152,8 +152,8 @@ final class MobileIntentHost: XDialIntentHosting {
 
     func disconnect() async throws {
         await app.refreshTunnelProfileStatusAndWait()
-        // 等网络或在不需要 VPN 的 Wi-Fi 上待命时，断开就是取消系统接管。
-        if app.hasFormalTunnel || app.waitingForNetwork
+        // 关闭针对连接意图。即使系统正在断开隧道，也要取消已启用或正在保存的接管。
+        if app.hasFormalTunnel || app.systemOnDemandState == .active || app.isArmingOnDemand
             || app.engine.status == "connecting" || app.engine.status == "reconnecting" {
             app.disconnect()
             _ = await waitForStatus(timeout: .seconds(10)) { $0 == "disconnected" }

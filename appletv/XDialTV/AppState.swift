@@ -3555,7 +3555,11 @@ extension AppState {
         currentWiFiRefresh = Task { @MainActor [weak self] in
             let ssid = await read()
             guard !Task.isCancelled, let self, self.currentWiFi != ssid else { return }
+            let wasStandby = self.onDemandStandby
             self.currentWiFi = ssid
+            // 后台快捷指令可能没有首页。迟到的 Wi-Fi 结果改变能否补下载时，
+            // 直接重排启动包准备，不再发起 Wi-Fi 查询。
+            if self.onDemandStandby != wasStandby { self.refreshHeldStartPackages() }
         }
     }
 

@@ -348,6 +348,8 @@ private final class RuntimeSpyManager: TunnelManaging {
     private(set) var systemOnDemandSetupSuspensions: [Bool] = []
     private(set) var disconnectSSIDs: [String] = []
     private(set) var heldCatalogIDs: [[String]] = []
+    private(set) var heldPreparationModes: [Bool] = []
+    var needsUncachedResources = false
     var repeatConnectedWhileStopping = false
     var hasPendingAppUpdateRecovery = false
     var onRefreshProfileStatus: (() -> Void)?
@@ -406,7 +408,8 @@ private final class RuntimeSpyManager: TunnelManaging {
         preparingUncached: Bool
     ) async -> Bool {
         heldCatalogIDs.append(inputs.map(\.scenarioID))
-        return true
+        heldPreparationModes.append(preparingUncached)
+        return !needsUncachedResources || preparingUncached
     }
 
     func simulateSystemOnDemandFailure() {
@@ -1767,6 +1770,44 @@ final class AppStateTests: XCTestCase {
         XCTAssertFalse(app.onDemandStandby)
         XCTAssertTrue(app.waitingForNetwork)
         XCTAssertEqual(app.statusText, "Waiting for Network…")
+    }
+
+    func testControlCenterOffWhileSystemIsDisconnectingStopsOnDemand() async throws {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        manager.simulateSystemOnDemandActive()
+        engine.setStatus("disconnecting")
+        XCTAssertFalse(app.waitingForNetwork)
+        try await MobileIntentHost(app: app).disconnect()
+        XCTAssertEqual(manager.stopCallCount, 1)
+    }
+
+    func testDelayedWiFiLookupRetriesCacheOnlyPreparationWithoutHomeView() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        manager.needsUncachedResources = true
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.profile.scenarios[0].matchSSIDs = ["Office"]
+        let policy = Self.officeTurnsVPNOff
+        app.wifiVPNPolicyProvider = { _ in policy }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: true, regionScenarios: [:]) }
+        app.currentWiFiSSID = { nil }
+        app.updateWiFiVPNPolicy()
+        let (probe, response) = AsyncStream<String>.makeStream()
+        defer { response.finish() }
+        app.currentWiFiSSID = {
+            var iterator = probe.makeAsyncIterator()
+            return await iterator.next()
+        }
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { manager.heldPreparationModes == [false] }
+        XCTAssertFalse(app.onDemandStandby)
+        response.yield("Office")
+        await waitUntil { manager.heldPreparationModes.count >= 2 }
+        XCTAssertTrue(app.onDemandStandby)
+        XCTAssertEqual(manager.heldPreparationModes, [false, true])
     }
 
     func testWaitingForNetworkPreparesNewPlaceWithoutProfileEdits() async {

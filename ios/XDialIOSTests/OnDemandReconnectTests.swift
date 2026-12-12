@@ -102,6 +102,47 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertNil(persistedConfiguration["password"])
     }
 
+    func testColdOnDemandRestorePrefersRefreshedPlanForTheSameScenario() throws {
+        func plan(_ tag: String) -> TunnelAcceptancePlan {
+            let target = TunnelAcceptanceTarget(tag: tag, label: tag)
+            return TunnelAcceptancePlan(
+                requiresAnyConnect: false, currentRouteTag: tag,
+                targets: [target], generatedTailscaleTargets: [target]
+            )
+        }
+        let original = plan("previous")
+        let refreshed = plan("refreshed")
+        let saved = NETunnelProviderProtocol()
+        saved.providerConfiguration = TunnelManager.systemProviderConfiguration(acceptancePlan: original)
+        let envelope = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: [
+                "scenario_id": "away",
+                "acceptance_plan": String(decoding: try JSONEncoder().encode(refreshed), as: UTF8.self),
+            ],
+            configJSON: "{\"route\":{}}"
+        )
+
+        let resumed = TunnelManager()
+        resumed.applyLoadedSystemOnDemandState(true)
+        let status = resumed.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .available(envelope))
+        XCTAssertEqual(status, .available)
+        XCTAssertEqual(resumed.activeAcceptancePlan, refreshed)
+        resumed.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .missing)
+        XCTAssertEqual(resumed.activeAcceptancePlan, refreshed)
+
+        let fallback = TunnelManager()
+        fallback.applyLoadedSystemOnDemandState(true)
+        let missing = fallback.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .corrupt)
+        XCTAssertEqual(missing, .missing)
+        XCTAssertEqual(fallback.activeAcceptancePlan, original)
+
+        let manual = TunnelManager()
+        manual.applyLoadedSystemOnDemandState(false)
+        manual.restoreAcceptancePlanIfNeeded(from: saved, secureEnvelope: .available(envelope))
+        XCTAssertEqual(manual.activeAcceptancePlan, original)
+    }
+
     func testPendingReconnectNoticeSurvivesStartupWithSystemOnDemandActive() throws {
         let suite = "xdial.tests.reconnect-notice." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

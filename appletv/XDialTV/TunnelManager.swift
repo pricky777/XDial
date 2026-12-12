@@ -1399,10 +1399,10 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 self.manager = mine
                 self.isProfileInstalled = (mine != nil)
                 self.applyLoadedSystemOnDemandState(mine?.isOnDemandEnabled == true)
-                self.restoreAcceptancePlanFromSystemProfileIfNeeded(
-                    mine?.protocolConfiguration as? NETunnelProviderProtocol
+                let envelopeStatus = self.restoreAcceptancePlanIfNeeded(
+                    from: mine?.protocolConfiguration as? NETunnelProviderProtocol,
+                    secureEnvelope: OnDemandStartEnvelopeStore.load()
                 )
-                let envelopeStatus = self.restoreAcceptancePlanFromSecureEnvelopeIfNeeded()
                 appLog("TunnelManager.load: found \((managers ?? []).count) managers, mine=\(mine != nil)")
                 self.injectSession()
                 if SystemOnDemandReconnectPolicy.shouldSuspendActiveProfile(
@@ -1706,15 +1706,34 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         return true
     }
 
-    private enum SecureEnvelopeAvailability {
+    enum SecureEnvelopeAvailability: Equatable {
         case available
         case missing
         case unavailable
     }
 
     @discardableResult
-    private func restoreAcceptancePlanFromSecureEnvelopeIfNeeded() -> SecureEnvelopeAvailability {
-        switch OnDemandStartEnvelopeStore.load() {
+    func restoreAcceptancePlanIfNeeded(
+        from providerProtocol: NETunnelProviderProtocol?,
+        secureEnvelope: OnDemandStartEnvelopeStore.LoadResult
+    ) -> SecureEnvelopeAvailability {
+        #if os(iOS)
+        // 待命刷新只更新钥匙串里的启动包，系统配置仍可能是上次手动连接时的旧线路。
+        // 冷启动时优先使用系统接管实际读取的包。两种来源都不覆盖正在使用的自检计划。
+        if systemOnDemandActive {
+            let status = restoreAcceptancePlanFromSecureEnvelopeIfNeeded(secureEnvelope)
+            restoreAcceptancePlanFromSystemProfileIfNeeded(providerProtocol)
+            return status
+        }
+        #endif
+        restoreAcceptancePlanFromSystemProfileIfNeeded(providerProtocol)
+        return restoreAcceptancePlanFromSecureEnvelopeIfNeeded(secureEnvelope)
+    }
+
+    private func restoreAcceptancePlanFromSecureEnvelopeIfNeeded(
+        _ result: OnDemandStartEnvelopeStore.LoadResult
+    ) -> SecureEnvelopeAvailability {
+        switch result {
         case .available(let envelope):
             guard envelope.isValid,
                   ["anyconnect", "standalone"].contains(envelope.transport),

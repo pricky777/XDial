@@ -512,8 +512,8 @@ struct HomeView: View {
             DialControl(
                 phase: app.onDemandStandby ? .connected : phase,
                 isDimmed: !app.onDemandStandby && isIdle && !app.canConnect && !app.activeScenarioNeedsSignIn,
-                diameter: dialDiameter,
                 connectedTint: app.onDemandStandby ? XDialTheme.accent : XDialTheme.success,
+                diameter: dialDiameter,
                 action: dialTapped
             )
             .disabled(status == "disconnecting")

@@ -720,8 +720,12 @@ final class AppState: ObservableObject {
     /// 读当前 Wi-Fi 名称；测试里替换。
     var currentWiFiSSID: @Sendable () async -> String? = { await NetworkProbe.currentSSID() }
     private var currentWiFiRefresh: Task<Void, Never>?
-    /// 系统接管时用的启动包和场景目录是按哪份配置生成的；隧道没运行时配置改了就重新生成。
-    private var heldStartProfileData: Data?
+    /// 地点变化可以在配置未变时引入另一个场景。只记录实际需要的场景，不计同一地点的续期时间。
+    private struct HeldStartIdentity: Equatable {
+        let profileData: Data
+        let scenarioIDs: [String]
+    }
+    private var preparedHeldStart: HeldStartIdentity?
     private var heldStartRefresh: Task<Void, Never>?
     private var wifiVPNPolicyUpdate: Task<Void, Never>?
     var isArmingOnDemand: Bool { tunnelManager?.isArmingOnDemand == true }
@@ -1448,6 +1452,8 @@ final class AppState: ObservableObject {
             autoReconnectTask?.cancel()
             autoReconnectTask = nil
             #if os(iOS)
+            // 系统自动连回也会改写场景目录。下次待命不能沿用上一次的准备结果。
+            resetHeldStartPackages()
             refreshScenarioCatalog()
             #endif
             return
@@ -3453,7 +3459,9 @@ extension AppState {
     func refreshScenarioCatalog() {
         guard let tunnelManager, let snapshot = runningProfileSnapshot,
               let policy = scenarioPolicy(for: snapshot) else { return }
-        let inputs = scenarioCatalogInputs(base: snapshot, policy: policy)
+        let inputs = scenarioCatalogIDs(base: snapshot, policy: policy).compactMap {
+            scenarioCatalogInput(for: $0, in: snapshot)
+        }
         scenarioCatalogTask?.cancel()
         scenarioCatalogTask = Task { @MainActor [weak self] in
             _ = await tunnelManager.rebuildScenarioCatalog(inputs: inputs, policy: policy, keepingOthers: false)
@@ -3551,6 +3559,11 @@ extension AppState {
         }
     }
 
+    private func heldStartIdentity(for policy: ScenarioAutoPolicy) -> HeldStartIdentity? {
+        guard let data = runtimeProfileData(profile) else { return nil }
+        return HeldStartIdentity(profileData: data, scenarioIDs: scenarioCatalogIDs(base: profile, policy: policy))
+    }
+
     /// 隧道没运行时，系统用保存的启动包连接，扩展再按场景目录换场景。这两样按最新配置生成：
     /// 停在系统接管后补齐，之后配置改了就重新生成，离开这里时系统连上的就是最新配置。
     /// 有场景缺资源没生成好时不记为完成，下次刷新（回到前台、状态变化、改配置）再补。
@@ -3562,9 +3575,9 @@ extension AppState {
         // 引擎刚报「已断开」时（@Published 在 willSet 里发出）engine.status 可能还是旧值，
         // 这里只看系统接管，隧道是否真的没在运行等下面稍后再确认。
         guard systemOnDemandState == .active, let tunnelManager,
-              let data = runtimeProfileData(profile), data != heldStartProfileData,
-              let policy = scenarioPolicy(for: profile) else { return }
-        let inputs = scenarioCatalogInputs(base: profile, policy: policy)
+              let policy = scenarioPolicy(for: profile),
+              let identity = heldStartIdentity(for: policy), identity != preparedHeldStart else { return }
+        let inputs = identity.scenarioIDs.compactMap { scenarioCatalogInput(for: $0, in: profile) }
         let activeScenarioID = profile.activeScenarioID
         heldStartRefresh = Task { @MainActor [weak self] in
             // 连续修改配置时只生成一次。
@@ -3577,14 +3590,14 @@ extension AppState {
                 preparingUncached: self.onDemandStandby && self.dataUseNoticeAccepted
             )
             guard !Task.isCancelled else { return }
-            let current = self.runtimeProfileData(self.profile) == data
-            if prepared, current {
-                self.heldStartProfileData = data
+            let current = self.scenarioPolicy(for: self.profile).flatMap { self.heldStartIdentity(for: $0) } == identity
+            if prepared, current, inputs.count == identity.scenarioIDs.count {
+                self.preparedHeldStart = identity
                 return
             }
             // 没备齐时启动包可能已换成这份的一部分，不再是之前记下的配置：
             // 清掉记录，之后哪怕改回原样也重新生成。
-            self.heldStartProfileData = nil
+            self.preparedHeldStart = nil
             // 生成期间配置变了却没经过这里：刚换上的已经不是现在的配置，按现在的配置重来。
             if !current { self.refreshHeldStartPackages() }
         }
@@ -3593,7 +3606,7 @@ extension AppState {
     private func resetHeldStartPackages() {
         heldStartRefresh?.cancel()
         heldStartRefresh = nil
-        heldStartProfileData = nil
+        preparedHeldStart = nil
     }
 
     /// 关闭已连接时的场景切换失败提示，不影响当前连接。
@@ -3723,11 +3736,11 @@ extension AppState {
         }
     }
 
-    /// 目录里放哪些场景：当前场景、登记了 Wi-Fi 的场景、地区表里的场景。
-    private func scenarioCatalogInputs(
+    /// 两种目录都按同一顺序选取当前场景、匹配的地点、Wi-Fi 和地区场景。
+    private func scenarioCatalogIDs(
         base: Profile,
         policy: ScenarioAutoPolicy
-    ) -> [ScenarioCatalogInput] {
+    ) -> [String] {
         var ids: [String] = []
         func add(_ id: String) {
             guard !id.isEmpty, !ids.contains(id), base.scenarios.contains(where: { $0.id == id }) else { return }
@@ -3737,9 +3750,7 @@ extension AppState {
         if let target = policy.placePick() { add(target.scenarioID) }
         policy.wifiRules.forEach { add($0.scenarioID) }
         policy.regionScenarios.values.sorted().forEach(add)
-        return ids.prefix(ScenarioSwitchCatalog.maxEntries).compactMap {
-            scenarioCatalogInput(for: $0, in: base)
-        }
+        return Array(ids.prefix(ScenarioSwitchCatalog.maxEntries))
     }
 
     private func scenarioCatalogInput(for scenarioID: String, in base: Profile) -> ScenarioCatalogInput? {

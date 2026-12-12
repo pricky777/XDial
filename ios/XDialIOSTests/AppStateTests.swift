@@ -347,6 +347,7 @@ private final class RuntimeSpyManager: TunnelManaging {
     private(set) var systemOnDemandRequests: [Bool] = []
     private(set) var systemOnDemandSetupSuspensions: [Bool] = []
     private(set) var disconnectSSIDs: [String] = []
+    private(set) var heldCatalogIDs: [[String]] = []
     var repeatConnectedWhileStopping = false
     var hasPendingAppUpdateRecovery = false
     var onRefreshProfileStatus: (() -> Void)?
@@ -396,6 +397,16 @@ private final class RuntimeSpyManager: TunnelManaging {
 
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
         disconnectSSIDs = ssids
+    }
+
+    func refreshHeldStartPackages(
+        inputs: [ScenarioCatalogInput],
+        activeScenarioID: String,
+        policy: ScenarioAutoPolicy,
+        preparingUncached: Bool
+    ) async -> Bool {
+        heldCatalogIDs.append(inputs.map(\.scenarioID))
+        return true
     }
 
     func simulateSystemOnDemandFailure() {
@@ -1756,6 +1767,31 @@ final class AppStateTests: XCTestCase {
         XCTAssertFalse(app.onDemandStandby)
         XCTAssertTrue(app.waitingForNetwork)
         XCTAssertEqual(app.statusText, "Waiting for Network…")
+    }
+
+    func testWaitingForNetworkPreparesNewPlaceWithoutProfileEdits() async {
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.profile.scenarios.append(Scenario(id: "place", name: "Place", defaultLineID: "direct"))
+        let unchanged = app.profile
+        app.currentWiFiSSID = { nil }
+        app.scenarioAutoPolicyProvider = { ScenarioAutoPolicy.make(profile: $0, enabled: true, regionScenarios: [:]) }
+        manager.simulateSystemOnDemandActive()
+        await waitUntil { !manager.heldCatalogIDs.isEmpty }
+        XCTAssertEqual(manager.heldCatalogIDs, [["test-scenario"]])
+
+        app.scenarioAutoPolicyProvider = { profile in
+            var policy = ScenarioAutoPolicy.make(profile: profile, enabled: true, regionScenarios: [:])
+            policy.placeMatch = .init(scenarioID: "place", expires: Date().addingTimeInterval(600))
+            return policy
+        }
+        app.updateScenarioAutoPolicy()
+        await waitUntil { manager.heldCatalogIDs.count >= 2 }
+        XCTAssertEqual(manager.heldCatalogIDs, [["test-scenario"], ["test-scenario", "place"]])
+        XCTAssertEqual(app.profile, unchanged)
+        XCTAssertEqual(manager.startCallCount, 0)
     }
 
     func testStandbyConnectsWhenItsWiFiNoLongerTurnsTheVPNOff() async {

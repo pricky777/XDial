@@ -3530,7 +3530,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             cancellation.cancel()
         }
         let entries = generated.entries
-        var build = ScenarioCatalogBuild(retryLater: generated.retryLater)
+        // 缺少任一输入对应的启动包时，待命刷新不能把整个目录记为已备齐。
+        var build = ScenarioCatalogBuild(retryLater: generated.retryLater || entries.count != inputs.count)
         guard let policy = scenarioCatalogBuildState.policyForCompletion(buildID, cancelled: Task.isCancelled),
               !entries.isEmpty else { return build }
         var merged = entries

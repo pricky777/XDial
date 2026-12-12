@@ -3533,13 +3533,16 @@ extension AppState {
                 preparingUncached: self.onDemandStandby && self.dataUseNoticeAccepted
             )
             guard !Task.isCancelled else { return }
-            guard self.runtimeProfileData(self.profile) == data else {
-                // 生成期间配置变了却没经过这里：刚换上的已经不是现在的配置，按现在的配置重来。
-                self.heldStartProfileData = nil
-                self.refreshHeldStartPackages()
+            let current = self.runtimeProfileData(self.profile) == data
+            if prepared, current {
+                self.heldStartProfileData = data
                 return
             }
-            if prepared { self.heldStartProfileData = data }
+            // 没备齐时启动包可能已换成这份的一部分，不再是之前记下的配置：
+            // 清掉记录，之后哪怕改回原样也重新生成。
+            self.heldStartProfileData = nil
+            // 生成期间配置变了却没经过这里：刚换上的已经不是现在的配置，按现在的配置重来。
+            if !current { self.refreshHeldStartPackages() }
         }
     }
 

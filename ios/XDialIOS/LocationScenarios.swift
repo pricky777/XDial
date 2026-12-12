@@ -164,6 +164,16 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         return policy.placeMatch
     }
 
+    /// 已有匹配与启动定位分开判断。后台快捷指令无法开启新定位会话，但真实的连接事务
+    /// 读写系统配置时仍可沿用合法的匹配；仅有「待启用」偏好不够。
+    static func canRetainMatch(
+        _ match: ScenarioAutoPolicy.PlaceMatch?, eligible: Bool, monitoring: Bool,
+        loadingProfile: Bool, arming: Bool, at now: Date = Date()
+    ) -> Bool {
+        guard eligible, let match, match.expires > now else { return false }
+        return monitoring || loadingProfile || arming
+    }
+
     private var shouldMonitor: Bool {
         enabled && app?.dataUseNoticeAccepted == true
             && Self.keepsMonitoring(
@@ -208,9 +218,13 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
             && (status == "connected" || (tracking && status == "reconnecting"))
         let background = monitor || backgroundSpeed
         let want = background || (saving != nil && authorized)
-        let loading = awaitingInitialProfile && canUseSavedPlaces && app?.systemOnDemandEnabled == true
-        if (!monitor && !loading) || currentMatch == nil
-            || !eligiblePlaces.contains(where: { $0.scenarioID == match?.scenarioID }) {
+        if let match, !Self.canRetainMatch(
+            match,
+            eligible: canUseSavedPlaces && eligiblePlaces.contains(where: { $0.scenarioID == match.scenarioID }),
+            monitoring: monitor,
+            loadingProfile: awaitingInitialProfile && app?.systemOnDemandEnabled == true,
+            arming: app?.isArmingOnDemand == true
+        ) {
             publish(nil)
         }
         manager.allowsBackgroundLocationUpdates = background

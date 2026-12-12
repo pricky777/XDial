@@ -43,6 +43,21 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertNil(LocationScenarios.restorableMatch(in: policy, savedIDs: ["away"], at: now))
     }
 
+    @MainActor
+    func testBackgroundConnectKeepsRestoredMatchWithoutStartingLocation() {
+        let now = Date()
+        let saved = ScenarioAutoPolicy.PlaceMatch(scenarioID: "away", expires: now.addingTimeInterval(60))
+        XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "connecting", alreadyTracking: false, resuming: true))
+        XCTAssertTrue(LocationScenarios.canRetainMatch(
+            saved, eligible: true, monitoring: false, loadingProfile: false, arming: true, at: now))
+        XCTAssertFalse(LocationScenarios.canRetainMatch(
+            saved, eligible: false, monitoring: false, loadingProfile: false, arming: true, at: now))
+        XCTAssertFalse(LocationScenarios.canRetainMatch(
+            saved, eligible: true, monitoring: false, loadingProfile: false, arming: true, at: saved.expires))
+        XCTAssertFalse(LocationScenarios.canRetainMatch(
+            saved, eligible: true, monitoring: false, loadingProfile: false, arming: false, at: now))
+    }
+
     func testPlaceRenewalPreservesRulesButDepartureAndDisableInvalidateThem() {
         let now = Date()
         var original = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["home", "away"])

@@ -477,6 +477,8 @@ struct ScenarioSwitchCatalog: Codable, Equatable, Sendable {
     var policy: ScenarioAutoPolicy
     /// 场景 ID → 启动包（信封 JSON 原文）。
     var entries: [String: Data]
+    /// 仅供系统冷启动：扩展先确认地点和 Wi-Fi 仍匹配，再补齐资源。旧目录没有这一项。
+    let deferredStarts: [String: Data]?
 
     enum CodingKeys: String, CodingKey {
         case format
@@ -484,22 +486,31 @@ struct ScenarioSwitchCatalog: Codable, Equatable, Sendable {
         case revision
         case policy
         case entries
+        case deferredStarts = "deferred_starts"
     }
 
-    init(revision: String = UUID().uuidString, policy: ScenarioAutoPolicy, entries: [String: Data]) {
+    init(revision: String = UUID().uuidString, policy: ScenarioAutoPolicy, entries: [String: Data],
+         deferredStarts: [String: Data] = [:]) {
         format = Self.currentFormat
         schemaVersion = Self.currentSchemaVersion
         self.revision = revision
         self.policy = policy
         self.entries = entries
+        self.deferredStarts = deferredStarts.isEmpty ? nil : deferredStarts
+    }
+
+    func coldStartEntry(for scenarioID: String) -> Data? {
+        entries[scenarioID] ?? deferredStarts?[scenarioID]
     }
 
     var isValid: Bool {
-        format == Self.currentFormat
+        let readyBytes = entries.values.reduce(0) { $0 + $1.count }
+        let deferredBytes = deferredStarts?.values.reduce(0) { $0 + $1.count } ?? 0
+        return format == Self.currentFormat
             && schemaVersion == Self.currentSchemaVersion
             && !revision.isEmpty
-            && entries.count <= Self.maxEntries
-            && entries.values.reduce(0) { $0 + $1.count } <= Self.maxTotalBytes
+            && entries.count + (deferredStarts?.count ?? 0) <= Self.maxEntries
+            && readyBytes + deferredBytes <= Self.maxTotalBytes
     }
 }
 

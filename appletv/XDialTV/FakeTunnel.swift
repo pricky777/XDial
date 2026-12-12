@@ -317,6 +317,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     }
     private var systemOnDemandRequested = false
     private var systemOnDemandSuspendedForSetup = false
+    private var restoreOnDemandAfterSetup = false
     #if os(iOS)
     private var onDemandDisconnectSSIDs: [String] = []
     #endif
@@ -346,6 +347,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     func setSystemOnDemandEnabled(_ enabled: Bool) {
         systemOnDemandRequested = enabled
         if !enabled {
+            restoreOnDemandAfterSetup = false
             systemOnDemandActive = false
             systemOnDemandState = .disabled
         } else if !systemOnDemandActive {
@@ -357,13 +359,18 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
         _ suspended: Bool,
         completion: @escaping () -> Void
     ) {
-        systemOnDemandSuspendedForSetup = suspended
         if suspended {
+            if !systemOnDemandSuspendedForSetup { restoreOnDemandAfterSetup = systemOnDemandActive }
             systemOnDemandActive = false
             systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         } else if systemOnDemandRequested {
+            #if os(iOS)
+            if restoreOnDemandAfterSetup { systemOnDemandActive = true }
+            #endif
             systemOnDemandState = systemOnDemandActive ? .active : .pending
         }
+        systemOnDemandSuspendedForSetup = suspended
+        if !suspended { restoreOnDemandAfterSetup = false }
         completion()
     }
 
@@ -424,6 +431,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
 
     func stopTunnel() {
         appLog("FakeTunnelManager.stopTunnel — 模拟停止隧道")
+        restoreOnDemandAfterSetup = false
         systemOnDemandActive = false
         systemOnDemandState = systemOnDemandRequested ? .pending : .disabled
         engine?.simulateDisconnect()
@@ -434,6 +442,7 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
             completion(.failure(TunnelRuntimeError.unavailable))
             return
         }
+        restoreOnDemandAfterSetup = false
         isProfileInstalled = false
         completion(.success(()))
     }

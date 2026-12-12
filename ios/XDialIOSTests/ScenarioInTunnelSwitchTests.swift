@@ -289,6 +289,9 @@ final class ScenarioAutoSwitchRuleTests: XCTestCase {
         XCTAssertFalse(ScenarioSwitchCatalog(policy: policy, entries: many).isValid)
         let huge = Data(count: ScenarioSwitchCatalog.maxTotalBytes + 1)
         XCTAssertFalse(ScenarioSwitchCatalog(policy: policy, entries: ["a": huge]).isValid)
+        XCTAssertFalse(ScenarioSwitchCatalog(policy: policy, entries: [:], deferredStarts: ["a": huge]).isValid)
+        let full = Dictionary(uniqueKeysWithValues: (0..<ScenarioSwitchCatalog.maxEntries).map { ("s\($0)", Data()) })
+        XCTAssertFalse(ScenarioSwitchCatalog(policy: policy, entries: full, deferredStarts: ["more": Data()]).isValid)
     }
 
     func testSwitchVerificationSkipsDirectWhileKeepingNonDirectLines() {

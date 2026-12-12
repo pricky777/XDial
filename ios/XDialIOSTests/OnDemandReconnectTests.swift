@@ -300,24 +300,27 @@ final class OnDemandReconnectTests: XCTestCase {
         XCTAssertNil(connect.ssidMatch)
     }
 
-    func testOnDemandArmsWithoutRunningTunnelOnlyWhenHoldingOffOnWiFi() {
+    func testSetupResumesOnlyAnActuallySuspendedIntent() {
+        XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
+            userEnabled: true, tunnelReady: false, hasStartEnvelope: true, restoringSuspendedIntent: false
+        ))
         XCTAssertTrue(SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: true,
             tunnelReady: false,
             hasStartEnvelope: true,
-            holdsOffOnWiFi: true
+            restoringSuspendedIntent: true
         ))
         XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: false,
             tunnelReady: false,
             hasStartEnvelope: true,
-            holdsOffOnWiFi: true
+            restoringSuspendedIntent: true
         ))
         XCTAssertFalse(SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: true,
             tunnelReady: false,
             hasStartEnvelope: false,
-            holdsOffOnWiFi: true
+            restoringSuspendedIntent: true
         ))
     }
 
@@ -389,6 +392,28 @@ final class OnDemandReconnectTests: XCTestCase {
 
         AppUpdateRecoveryMarker.clear(defaults: defaults)
         XCTAssertFalse(AppUpdateRecoveryMarker.isPending(defaults: defaults, now: now))
+    }
+
+    func testOfflinePlaceCanPrepareOnColdStartButCannotSwitchLive() throws {
+        let deferred = OnDemandStartEnvelope(
+            transport: "standalone",
+            parameters: ["scenario_id": "away", "preparation_profile": "{\"active_scenario_id\":\"away\"}"],
+            configJSON: "{}"
+        )
+        var held = TunnelManager.ScenarioCatalogGeneration()
+        held.include(deferred, scenarioID: "away", heldScenarioID: "direct")
+        XCTAssertTrue(held.entries.isEmpty)
+        XCTAssertNil(held.startupEnvelope)
+        var policy = ScenarioAutoPolicy(enabled: true, wifiRules: [], regionScenarios: [:], scenarioIDs: ["direct", "away"])
+        let now = Date()
+        policy.placeMatch = .init(scenarioID: "away", expires: now.addingTimeInterval(60))
+        let catalog = ScenarioSwitchCatalog(policy: policy, entries: held.entries, deferredStarts: held.deferredStarts)
+        let restored = try JSONDecoder().decode(ScenarioSwitchCatalog.self, from: JSONEncoder().encode(catalog))
+        let pick = try XCTUnwrap(restored.policy.placePick(at: now))
+        let data = try XCTUnwrap(restored.coldStartEntry(for: pick.scenarioID))
+        XCTAssertEqual(try JSONDecoder().decode(OnDemandStartEnvelope.self, from: data), deferred)
+        XCTAssertNil(restored.entries[pick.scenarioID])
+        XCTAssertNil(restored.policy.placePick(at: now.addingTimeInterval(61)))
     }
 
     func testDeferredStandbyEnvelopeIsOnlyUsedForTheActiveColdStart() throws {

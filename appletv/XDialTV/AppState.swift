@@ -313,11 +313,13 @@ protocol TunnelManaging: AnyObject {
     /// 系统接管、隧道没在运行时，按最新配置重建场景目录，并把系统冷启动要用的启动包换成当前场景的新包。
     /// preparingUncached：网络直连可用，缓存里缺的规则等资源就地下载。换好启动包、且没有场景
     /// 因资源没准备好要下次再补时返回 true。
+    /// deferCacheMiss：已确认说明但当前离线，允许扩展冷启动时再获取缺少的规则。
     func refreshHeldStartPackages(
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
         policy: ScenarioAutoPolicy,
-        preparingUncached: Bool
+        preparingUncached: Bool,
+        deferCacheMiss: Bool
     ) async -> Bool
     /// 只更新场景目录里的判断规则（例如关掉「自动」）。目录不存在时返回 false。
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool
@@ -386,7 +388,8 @@ extension TunnelManaging {
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
         policy: ScenarioAutoPolicy,
-        preparingUncached: Bool
+        preparingUncached: Bool,
+        deferCacheMiss: Bool
     ) async -> Bool { false }
     func updateScenarioCatalogPolicy(_ policy: ScenarioAutoPolicy) -> Bool { false }
     func requestScenarioSwitch(to scenarioID: String, revision: String, reapply: Bool) async -> ScenarioSwitchReply { .unsupported }
@@ -3591,7 +3594,8 @@ extension AppState {
             // 还没确认数据使用说明时也只用缓存，确认后再补（见 acceptDataUseNotice）。
             let prepared = await tunnelManager.refreshHeldStartPackages(
                 inputs: inputs, activeScenarioID: activeScenarioID, policy: policy,
-                preparingUncached: self.onDemandStandby && self.dataUseNoticeAccepted
+                preparingUncached: self.onDemandStandby && self.dataUseNoticeAccepted,
+                deferCacheMiss: !self.onDemandStandby && self.dataUseNoticeAccepted
             )
             guard !Task.isCancelled else { return }
             let current = self.scenarioPolicy(for: self.profile).flatMap { self.heldStartIdentity(for: $0) } == identity

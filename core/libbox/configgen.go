@@ -1604,10 +1604,7 @@ func materializeNERuleSetsWithFetchForRule(profile *config.Profile, basePath str
 					taskID,
 					"rule-set-unavailable",
 				)
-				return nil, fmt.Errorf(
-					"rule set %q is unavailable and has no valid local copy",
-					rule.ID,
-				)
+				return nil, redactedFailure{fmt.Sprintf("rule set %q is unavailable and has no valid local copy", rule.ID), errNERuleCacheMiss}
 			}
 			var fetchErr error
 			content, matchKind, fetchErr = loadOrFetchNERuleSet(
@@ -2015,7 +2012,7 @@ func materializeGeneratedNERuleSetsWithEvents(
 			remaining,
 			func(limit int64) ([]byte, error) {
 				if fetch == nil {
-					return nil, fmt.Errorf("resource has no valid offline cache")
+					return nil, errNERuleCacheMiss
 				}
 				return fetch(rawURL, limit)
 			},

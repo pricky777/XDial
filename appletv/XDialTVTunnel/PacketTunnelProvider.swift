@@ -2939,7 +2939,7 @@ extension PacketTunnelProvider {
         let place = catalog.policy.placePick()
         guard !catalog.policy.waitsOnWiFi(wifi, place: place),
               let pick = place ?? wifi, pick.scenarioID != bundle.scenarioID,
-              let data = catalog.entries[pick.scenarioID],
+              let data = catalog.coldStartEntry(for: pick.scenarioID),
               let envelope = try? JSONDecoder().decode(OnDemandStartEnvelope.self, from: data),
               let preferred = StartBundle.from(envelope: envelope, fromSecureEnvelope: true),
               preferred.scenarioID == pick.scenarioID else { return nil }

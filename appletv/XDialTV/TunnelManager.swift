@@ -841,15 +841,14 @@ enum ProbeFailureReconnectPolicy {
 }
 
 enum SystemOnDemandReconnectPolicy {
-    /// 平时等隧道连上后才交给系统接管。在不需要 VPN 的 Wi-Fi 上待命时隧道本来就不运行，
-    /// 有启动包即可恢复接管（例如 Tailscale 设置结束后）。
+    /// 隧道未连接时，只能恢复这次设置之前确实处于接管状态的连接意图。
     static func shouldArm(
         userEnabled: Bool,
         tunnelReady: Bool,
         hasStartEnvelope: Bool,
-        holdsOffOnWiFi: Bool = false
+        restoringSuspendedIntent: Bool = false
     ) -> Bool {
-        userEnabled && (tunnelReady || holdsOffOnWiFi) && hasStartEnvelope
+        userEnabled && (tunnelReady || restoringSuspendedIntent) && hasStartEnvelope
     }
 
     static func shouldSuspendActiveProfile(
@@ -1154,6 +1153,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     private var startWiFiProbe: (operationID: UUID, task: Task<String?, Never>)?
     #endif
     private var systemOnDemandSuspendedForSetup = false
+    private var restoreOnDemandAfterSetup = false
     private var onDemandSaveID: UUID?
     private var pendingOnDemandEnvelope: OnDemandStartEnvelope?
     private var activeStartAllowsSystemOnDemand = true
@@ -1430,6 +1430,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     func removeProfile(completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        restoreOnDemandAfterSetup = false
         #if os(iOS)
         discardReconnectNotice()
         #endif
@@ -1574,15 +1575,25 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         _ suspended: Bool,
         completion: @escaping () -> Void
     ) {
-        systemOnDemandSuspendedForSetup = suspended
         if suspended {
+            if !systemOnDemandSuspendedForSetup {
+                restoreOnDemandAfterSetup = systemOnDemandRequested && (systemOnDemandActive || onDemandSaveID != nil)
+            }
+            systemOnDemandSuspendedForSetup = true
             // 这是临时租约，不得清掉通过数据面验收后保存的安全启动包。
             let completionBox = UncheckedBox(value: completion)
             suspendSystemOnDemand(clearEnvelope: false) {
                 completionBox.value()
             }
         } else {
+            systemOnDemandSuspendedForSetup = false
+            #if os(iOS)
+            let resume = restoreOnDemandAfterSetup
+            restoreOnDemandAfterSetup = false
+            if resume { armSystemOnDemandIfReady(restoringSuspendedIntent: true) }
+            #else
             armSystemOnDemandIfReady()
+            #endif
             completion()
         }
     }
@@ -1766,7 +1777,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         )
     }
 
-    private func armSystemOnDemandIfReady() {
+    private func armSystemOnDemandIfReady(restoringSuspendedIntent: Bool = false) {
         guard let manager, systemOnDemandRequested, !systemOnDemandActive, onDemandSaveID == nil,
               activeStartAllowsSystemOnDemand,
               !systemOnDemandSuspendedForSetup else { return }
@@ -1779,16 +1790,11 @@ final class TunnelManager: ObservableObject, TunnelManaging {
             envelope = nil
         }
         let tunnelReady = manager.connection.status == .connected
-        #if os(iOS)
-        let holdsOffOnWiFi = !onDemandDisconnectSSIDs.isEmpty && !startOperationState.hasPendingOperation
-        #else
-        let holdsOffOnWiFi = false
-        #endif
         guard SystemOnDemandReconnectPolicy.shouldArm(
             userEnabled: systemOnDemandRequested,
             tunnelReady: tunnelReady,
             hasStartEnvelope: envelope?.isValid == true,
-            holdsOffOnWiFi: holdsOffOnWiFi
+            restoringSuspendedIntent: restoringSuspendedIntent && !startOperationState.hasPendingOperation
         ), let envelope else {
             return
         }
@@ -1847,6 +1853,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     ) {
         onDemandSaveID = nil
         if clearEnvelope {
+            restoreOnDemandAfterSetup = false
             pendingOnDemandEnvelope = nil
             _ = OnDemandStartEnvelopeStore.clear()
         }
@@ -3114,33 +3121,31 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         basePath: String,
         scenarioID: String,
         scenarioName: String,
-        cachedOnly: Bool = false
+        cachedOnly: Bool = false,
+        deferCacheMiss: Bool = false
     ) -> Result<StartSession, NSError> {
         guard profileJSON.utf8.count <= kMaxNEConfigBytes else {
             return .failure(NSError(domain: "XDial", code: -5,
                 userInfo: [NSLocalizedDescriptionKey: "连接配置过大，无法安全启动"]))
         }
         LibboxSetClientVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-        var genError: NSError?
         let raw: String
         #if os(iOS)
-        if cachedOnly {
-            raw = LibboxGenerateCachedNESession(profileJSON, server, basePath, &genError)
-        } else {
-            let result = LibboxGenerateNESessionResult(profileJSON, server, basePath)!
-            if !result.message.isEmpty {
-                if result.retryable {
-                    return .success(StartSession(configJSON: "{}", parameters: [
-                        "preparation_profile": profileJSON,
-                        ScenarioStartParameter.scenarioID: scenarioID,
-                        ScenarioStartParameter.scenarioName: scenarioName,
-                    ]))
-                }
-                return .failure(NSError(domain: "XDial", code: -5,
-                    userInfo: [NSLocalizedDescriptionKey: result.message]))
+        let result = cachedOnly
+            ? LibboxGenerateCachedNESessionResult(profileJSON, server, basePath)!
+            : LibboxGenerateNESessionResult(profileJSON, server, basePath)!
+        if !result.message.isEmpty {
+            if result.retryable && (!cachedOnly || deferCacheMiss) {
+                return .success(StartSession(configJSON: "{}", parameters: [
+                    "preparation_profile": profileJSON,
+                    ScenarioStartParameter.scenarioID: scenarioID,
+                    ScenarioStartParameter.scenarioName: scenarioName,
+                ]))
             }
-            raw = result.value
+            return .failure(NSError(domain: "XDial", code: -5,
+                userInfo: [NSLocalizedDescriptionKey: result.message]))
         }
+        raw = result.value
         #else
         let result = LibboxGenerateNESessionResult(profileJSON, server, basePath)!
         if !result.message.isEmpty {
@@ -3152,7 +3157,6 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
         raw = result.value
         #endif
-        if let genError { return .failure(genError) }
         guard let data = raw.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let configJSON = object["config_json"] as? String else {
@@ -3436,15 +3440,21 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     /// 系统冷启动可以在接管流量前补资源。运行中的隧道只接受能立即使用的场景。
     struct ScenarioCatalogGeneration: Sendable {
         private(set) var entries: [String: Data] = [:]
+        private(set) var deferredStarts: [String: Data] = [:]
         private(set) var startupEnvelope: OnDemandStartEnvelope?
 
         mutating func include(_ envelope: OnDemandStartEnvelope, scenarioID: String, heldScenarioID: String?) {
             guard envelope.isValid else { return }
             if scenarioID == heldScenarioID { startupEnvelope = envelope }
-            guard !OnDemandStartEnvelope.needsPreparation(
+            guard let data = try? JSONEncoder().encode(envelope) else { return }
+            if OnDemandStartEnvelope.needsPreparation(
                 configJSON: envelope.configJSON,
                 preparationProfile: envelope.parameters["preparation_profile"] ?? ""
-            ), let data = try? JSONEncoder().encode(envelope) else { return }
+            ) {
+                // 当前场景的包由主启动项保存；其他场景等冷启动重新核对地点和 Wi-Fi 后才补资源。
+                if let heldScenarioID, heldScenarioID != scenarioID { deferredStarts[scenarioID] = data }
+                return
+            }
             entries[scenarioID] = data
         }
     }
@@ -3454,7 +3464,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     nonisolated private static func catalogStartSession(
         for input: ScenarioCatalogInput,
         basePath: String,
-        preparingUncached: Bool
+        preparingUncached: Bool,
+        deferCacheMiss: Bool
     ) -> StartSession? {
         let generate = { (cachedOnly: Bool) in
             generateStartSession(
@@ -3463,7 +3474,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 basePath: basePath,
                 scenarioID: input.scenarioID,
                 scenarioName: input.scenarioName,
-                cachedOnly: cachedOnly
+                cachedOnly: cachedOnly,
+                deferCacheMiss: deferCacheMiss && !preparingUncached
             )
         }
         if case .success(let session) = generate(true) { return session }
@@ -3476,6 +3488,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         policy: ScenarioAutoPolicy,
         keepingOthers: Bool,
         preparingUncached: Bool,
+        deferCacheMiss: Bool = false,
         heldScenarioID: String? = nil
     ) async -> ScenarioCatalogBuild {
         let basePath = XDialIdentity.sharedWritableContainerURL(appGroup: kAppGroupIdentifier)?.path ?? ""
@@ -3494,7 +3507,8 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                             break
                         }
                         guard let session = Self.catalogStartSession(
-                            for: input, basePath: basePath, preparingUncached: preparingUncached
+                            for: input, basePath: basePath, preparingUncached: preparingUncached,
+                            deferCacheMiss: deferCacheMiss
                         ) else {
                             appLog("scenario catalog: skipped \(input.scenarioID), session unavailable")
                             continue
@@ -3535,7 +3549,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 merged[scenarioID] = entry
             }
         }
-        let catalog = ScenarioSwitchCatalog(policy: policy, entries: merged)
+        let catalog = ScenarioSwitchCatalog(policy: policy, entries: merged, deferredStarts: generated.deferredStarts)
         let status = ScenarioSwitchCatalogStore.save(catalog)
         guard status == errSecSuccess else {
             appLog("scenario catalog: save failed status=\(status)")
@@ -3554,12 +3568,13 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
         policy: ScenarioAutoPolicy,
-        preparingUncached: Bool
+        preparingUncached: Bool,
+        deferCacheMiss: Bool
     ) async -> Bool {
         guard holdsSystemStartPackage else { return false }
         let build = await buildScenarioCatalog(
             inputs: inputs, policy: policy, keepingOthers: false, preparingUncached: preparingUncached,
-            heldScenarioID: activeScenarioID
+            deferCacheMiss: deferCacheMiss, heldScenarioID: activeScenarioID
         )
         guard !Task.isCancelled, build.revision != nil, holdsSystemStartPackage,
               let envelope = build.startupEnvelope,
@@ -3688,7 +3703,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
 
     func adoptSwitchedScenario(_ scenarioID: String) {
         guard case .available(let catalog) = ScenarioSwitchCatalogStore.load(),
-              let data = catalog.entries[scenarioID],
+              let data = catalog.coldStartEntry(for: scenarioID),
               let envelope = try? JSONDecoder().decode(OnDemandStartEnvelope.self, from: data),
               let planJSON = envelope.parameters["acceptance_plan"],
               let planData = planJSON.data(using: .utf8),

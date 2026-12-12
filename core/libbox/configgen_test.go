@@ -1995,6 +1995,34 @@ func TestRulePreparationPreservesRecoveryCauseWithoutLeakingResource(t *testing.
 	}
 }
 
+func TestCachedNESessionDefersOnlyAnUnavailableRuleCache(t *testing.T) {
+	profile := config.Profile{
+		Lines: []config.Line{{ID: "direct", Type: config.LineTypeDirect, Enabled: true}},
+		RuleSets: []config.RuleSet{{
+			ID: "remote", Type: config.RuleSetTypeURL, Enabled: true, Format: "json", URL: "https://example.com/rules.json",
+		}},
+		Scenarios: []config.Scenario{{
+			ID: "work", DefaultLineID: "direct",
+			Bindings: []config.RuleBinding{{RuleSetID: "remote", LineID: "direct"}},
+		}},
+		ActiveScenarioID: "work",
+	}
+	data, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	if result := GenerateCachedNESessionResult(string(data), "", base); !result.Retryable || result.Message == "" {
+		t.Fatalf("uncached rule should defer to cold start: %+v", result)
+	}
+	if result := GenerateCachedNESessionResult("{", "", base); result.Retryable || result.Message == "" {
+		t.Fatal("broken profile must not be deferred")
+	}
+	if result := GenerateCachedNESessionResult(string(data), "", base); result.Value != "" {
+		t.Fatal("cache-only generation unexpectedly acquired a rule")
+	}
+}
+
 func TestGenerateNESessionEmitsRuleSetRefreshesForStaleCachedRuleSets(t *testing.T) {
 	basePath := t.TempDir()
 	ruleDir, err := prepareNERuleSetDirectory(basePath)

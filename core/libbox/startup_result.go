@@ -1,6 +1,12 @@
 package libbox
 
-import "github.com/kafeifei/xdial/core/recovery"
+import (
+	"errors"
+
+	"github.com/kafeifei/xdial/core/recovery"
+)
+
+var errNERuleCacheMiss = errors.New("resource has no valid offline cache")
 
 // StartupResult preserves a typed recovery decision across gomobile's error bridge.
 type StartupResult struct {
@@ -30,6 +36,16 @@ func (e redactedFailure) Unwrap() error { return e.cause }
 // GenerateNESessionResult preserves preparation failure classification for Apple hosts.
 func GenerateNESessionResult(profileJSON, server, basePath string) *StartupResult {
 	return startupResult(GenerateNESession(profileJSON, server, basePath))
+}
+
+// GenerateCachedNESessionResult distinguishes a missing rule cache from a bad
+// configuration without downloading anything. Only a cache miss can be deferred
+// to the extension's cold start.
+func GenerateCachedNESessionResult(profileJSON, server, basePath string) *StartupResult {
+	value, err := GenerateCachedNESession(profileJSON, server, basePath)
+	result := startupResult(value, err)
+	result.Retryable = errors.Is(err, errNERuleCacheMiss)
+	return result
 }
 
 func GenerateNEConfigResult(profileJSON, server, basePath string) *StartupResult {

@@ -349,6 +349,7 @@ private final class RuntimeSpyManager: TunnelManaging {
     private(set) var disconnectSSIDs: [String] = []
     private(set) var heldCatalogIDs: [[String]] = []
     private(set) var heldPreparationModes: [Bool] = []
+    private(set) var heldDeferralModes: [Bool] = []
     var needsUncachedResources = false
     var repeatConnectedWhileStopping = false
     var hasPendingAppUpdateRecovery = false
@@ -405,10 +406,12 @@ private final class RuntimeSpyManager: TunnelManaging {
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,
         policy: ScenarioAutoPolicy,
-        preparingUncached: Bool
+        preparingUncached: Bool,
+        deferCacheMiss: Bool
     ) async -> Bool {
         heldCatalogIDs.append(inputs.map(\.scenarioID))
         heldPreparationModes.append(preparingUncached)
+        heldDeferralModes.append(deferCacheMiss)
         return !needsUncachedResources || preparingUncached
     }
 
@@ -1808,6 +1811,7 @@ final class AppStateTests: XCTestCase {
         await waitUntil { manager.heldPreparationModes.count >= 2 }
         XCTAssertTrue(app.onDemandStandby)
         XCTAssertEqual(manager.heldPreparationModes, [false, true])
+        XCTAssertEqual(manager.heldDeferralModes, [true, false])
     }
 
     func testWaitingForNetworkPreparesNewPlaceWithoutProfileEdits() async {
@@ -1831,6 +1835,7 @@ final class AppStateTests: XCTestCase {
         app.updateScenarioAutoPolicy()
         await waitUntil { manager.heldCatalogIDs.count >= 2 }
         XCTAssertEqual(manager.heldCatalogIDs, [["test-scenario"], ["test-scenario", "place"]])
+        XCTAssertEqual(manager.heldDeferralModes, [true, true])
         XCTAssertEqual(app.profile, unchanged)
         XCTAssertEqual(manager.startCallCount, 0)
     }

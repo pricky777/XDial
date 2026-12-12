@@ -710,7 +710,7 @@ final class AppState: ObservableObject {
     @Published private(set) var wifiVPNPolicy = WiFiVPNPolicy.empty
     /// 主 App 注入：读「自动」开关和各场景的 Wi-Fi VPN 设置算出规则。
     var wifiVPNPolicyProvider: (@MainActor (Profile) -> WiFiVPNPolicy)?
-    /// 当前连着的 Wi-Fi。只在有场景设成不需要 VPN 时才去读。
+    /// 当前 Wi-Fi 用于待命判断和首页场景入口。未确认说明时不为首页读取。
     @Published private(set) var currentWiFi: String?
     /// 读当前 Wi-Fi 名称；测试里替换。
     var currentWiFiSSID: @Sendable () async -> String? = { await NetworkProbe.currentSSID() }
@@ -3494,7 +3494,7 @@ extension AppState {
 
     private func refreshCurrentWiFi() {
         currentWiFiRefresh?.cancel()
-        guard !wifiVPNPolicy.disconnectSSIDs.isEmpty else {
+        guard dataUseNoticeAccepted || !wifiVPNPolicy.disconnectSSIDs.isEmpty else {
             currentWiFiRefresh = nil
             if currentWiFi != nil { currentWiFi = nil }
             return

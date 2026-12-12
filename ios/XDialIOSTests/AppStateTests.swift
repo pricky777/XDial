@@ -1639,6 +1639,50 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(app.systemOnDemandState, .failed("simulated failure"))
     }
 
+    func testQuickHomeScenarioUsesNormalSelectionAndPreservesRunningRoute() async throws {
+        let persistence = makePersistence()
+        let engine = RuntimeSpyEngine()
+        let manager = RuntimeSpyManager(engine: engine)
+        let app = AppState(engine: engine, tunnelManager: manager, persistence: persistence)
+        app.profile = configuredProfile()
+        app.language = .zh
+        app.currentWiFiSSID = { "Home" }
+        app.wifiVPNPolicyProvider = { WiFiVPNPolicy.make(profile: $0, modes: [:], automatic: true) }
+        app.updateWiFiVPNPolicy()
+        await waitUntil { app.currentWiFi == "Home" }
+        XCTAssertEqual(app.currentWiFi, "Home") // 首个 Wi-Fi 也能添加。
+        XCTAssertTrue(manager.disconnectSSIDs.isEmpty)
+        app.connect()
+        manager.simulateSystemOnDemandActive()
+        XCTAssertTrue(app.isConnected)
+        XCTAssertNil(app.addDirectWiFiScenario(name: app.suggestedHomeName(), ssid: "Home"))
+        let home = try XCTUnwrap(app.scenarioForWiFi("Home"))
+        XCTAssertEqual(home.name, "在家")
+        XCTAssertEqual(home.defaultLineID, "direct")
+        XCTAssertEqual(app.suggestedHomeName(), "在家 2")
+        XCTAssertEqual(app.profile.activeScenarioID, "test-scenario")
+        XCTAssertEqual(manager.stopCallCount, 0)
+        XCTAssertEqual(manager.disconnectSSIDs, ["Home"])
+        let reloaded = AppState(engine: NoopTunnelEngine(), persistence: persistence)
+        XCTAssertEqual(reloaded.scenarioForWiFi("Home")?.id, home.id)
+        XCTAssertNil(reloaded.scenarioForWiFi("Cafe"))
+        XCTAssertEqual(WiFiVPNPolicy.make(profile: app.profile, modes: [home.id: "keep"],
+                                           automatic: true).disconnectSSIDs, [])
+    }
+
+    func testQuickHomeRejectsDuplicatesAndLossyWiFiNames() {
+        let app = AppState(engine: NoopTunnelEngine(), persistence: makePersistence())
+        app.profile = configuredProfile()
+        app.profile.scenarios[0].matchSSIDs = ["Office"]
+        let before = app.profile
+        for ssid in ["Office", " Home", "Home ", "A,B", "A，B", ""] {
+            XCTAssertNotNil(app.addDirectWiFiScenario(name: "Home", ssid: ssid))
+        }
+        XCTAssertNotNil(app.addDirectWiFiScenario(name: " Test ", ssid: "Home"))
+        XCTAssertNotNil(app.addDirectWiFiScenario(name: " ", ssid: "Home"))
+        XCTAssertEqual(app.profile, before)
+    }
+
     func testOnDemandStandbyOnlyOnWiFiWhereAScenarioTurnsTheVPNOff() async {
         let engine = RuntimeSpyEngine()
         let manager = RuntimeSpyManager(engine: engine)
@@ -3000,6 +3044,9 @@ final class AppStateTests: XCTestCase {
         )
 
         let app = AppState(engine: NoopTunnelEngine(), persistence: persistence)
+        XCTAssertTrue(app.persistenceRequiresRecovery)
+        XCTAssertNotNil(app.addDirectWiFiScenario(name: "Home", ssid: "Home"))
+        XCTAssertNil(app.scenarioForWiFi("Home"))
         XCTAssertTrue(app.persistenceRequiresRecovery)
         XCTAssertFalse(app.canConnect)
         XCTAssertNotNil(app.engine.lastError)

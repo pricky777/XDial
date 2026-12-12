@@ -423,6 +423,25 @@ final class HomeViewUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'XDial 诊断'")).firstMatch.exists)
     }
 
+    #if targetEnvironment(simulator)
+    func testCurrentWiFiCreatesOneScenarioThenOpensItsEditor() {
+        let app = launchApp(extraArguments: ["-XDialFakeSSID", "Home"])
+        let wifi = app.buttons["home-wifi-scenario"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 5))
+        scrollTo(wifi, in: app)
+        wifi.tap()
+        let create = app.buttons["wifi-scenario-create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 3))
+        XCTAssertEqual(app.textFields["wifi-scenario-name"].value as? String, "在家")
+        create.tap()
+        XCTAssertTrue(create.waitForNonExistence(timeout: 5))
+        scrollTo(wifi, in: app)
+        wifi.tap()
+        XCTAssertTrue(app.navigationBars["编辑场景"].waitForExistence(timeout: 3))
+        XCTAssertFalse(create.exists)
+    }
+    #endif
+
     func testHomeListsScenariosAndSwitchesWithOneTap() {
         let app = launchApp()
         let disclosure = app.buttons["home-scenario-disclosure"]

@@ -182,9 +182,14 @@ CI 的 `TestEngineDNSSelfHealPicksUpLeftoverState` 一次失败发生在“DNS �
 ### iPhone 在不需要 VPN 的 Wi-Fi 上待命
 
 前提：打开「自动」和「换网络后自动连回」；场景 A 登记 Wi-Fi「Office」，默认出口和规则都是 Direct
-（或在「自动选择」里选「断开 VPN」）。场景编辑页的说明应写明在这些 Wi-Fi 上断开 VPN。
+（或将「VPN 连接方式」设为「不连接」）。场景编辑页的说明应写明在这些 Wi-Fi 上断开 VPN。
 
-- 连着 Office 点连接：不拨号，主屏显示「不需要 VPN」；时间线有 `app.on_demand.held_on_wifi`、
+- 没有登记过任何网络时，已连接状态点首页的 Home，确认创建「在家」。只增加一个全直连场景，
+  自动选场景保持开启，显示「在家 · 不需要 VPN」。再点 Home 编辑同一场景，选「始终连接」应重新连接。
+- 创建弹窗中切到其他网络再保存，不写入错误绑定。取消、重名、保存失败均不改动系统规则。
+- 恢复「自动判断」，从 Home 切到蜂窝、Office、未登记的其他 Wi-Fi，再回 Home。确认只在匹配的场景待命。
+  在 Home 点拨盘取消，再切到蜂窝不得重连。读不到 Wi-Fi 名称时首页隐藏快捷入口。
+- 连着 Office 点连接：不拨号，主屏显示「A · 不需要 VPN」；时间线有 `app.on_demand.held_on_wifi`、
   `app.on_demand.enabled`，随后有 `app.on_demand.start_package_refreshed`。
 - 离开 Office（关掉 Wi-Fi 或走出覆盖）：系统在后台自动连上，扩展按新网络选场景。
 - 已连接时回到 Office：系统断开 VPN，主屏回到「不需要 VPN」。记下时间线里的 `stop_reason`；
@@ -193,7 +198,7 @@ CI 的 `TestEngineDNSSelfHealPicksUpLeftoverState` 一次失败发生在“DNS �
 - 待命时看控制中心的 XDial 开关：显示为开（「自动连接」）。关掉后回到未连接，离开 Office 也不再自动连接。
 - 打开「地点场景」，在 Office 所在处给一个需要 VPN 的场景 B 存地点：连着 Office 点连接后不会停在
   「不需要 VPN」，匹配到地点后自动连上，扩展选 B；已连接时走进 Office，VPN 不会断开。
-- 待命时关掉「自动」、手动选另一个场景，或把场景改成「保持连接」：立即按当前配置连接。
+- 待命时关掉「自动」、手动选另一个场景，或把场景改成「始终连接」：立即按当前配置连接。
 - 待命时修改配置（例如给其他场景加一条规则）后离开 Office：连上后用的是修改后的配置。
 - 待命时给另一个场景换一个从没下载过的远程规则：`app.on_demand.start_package_refreshed` 不带
   `partial`；离开 Office 后扩展能自动切到那个场景，而不是只提示。

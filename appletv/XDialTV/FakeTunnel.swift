@@ -370,6 +370,9 @@ final class FakeTunnelManager: TunnelManaging, ObservableObject {
     #if os(iOS)
     func setSystemOnDemandDisconnectSSIDs(_ ssids: [String]) {
         onDemandDisconnectSSIDs = ssids
+        if systemOnDemandActive, !systemOnDemandSuspendedForSetup, engine?.isConnected == true, holdsOnFakeWiFi {
+            engine?.simulateHold()
+        }
     }
     #endif
 

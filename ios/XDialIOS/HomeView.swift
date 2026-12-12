@@ -272,6 +272,9 @@ struct HomeView: View {
 
     /// 「已连上 Wi-Fi「Office」」「网络出口在日本」这样的一句话。
     private var autoScenarioNote: String {
+        if app.onDemandStandby {
+            return app.tr("已匹配场景登记的 Wi-Fi", "Matched a Wi-Fi network for this scenario")
+        }
         if app.isSwitchingScenarioInTunnel || switchingScenarioID != nil {
             return switchingStatusText
         }
@@ -418,6 +421,11 @@ struct HomeView: View {
         return .idle
     }
 
+    private var standbyScenario: Scenario? {
+        guard app.onDemandStandby, let id = app.vpnOffScenarioID else { return nil }
+        return app.profile.scenarios.first { $0.id == id }
+    }
+
     private var statusTitle: String {
         if app.tailscaleSetupLineID != nil, !app.hasFormalTunnel {
             return app.tr("正在设置 Tailscale", "Setting Up Tailscale")
@@ -429,7 +437,13 @@ struct HomeView: View {
         case "action-required": return app.tr("需要登录 Tailscale", "Tailscale Sign-in Required")
         case "connected": return app.tr("已连接", "Connected")
         default:
-            if app.onDemandStandby { return app.tr("不需要 VPN", "VPN Not Needed") }
+            if app.onDemandStandby {
+                let title = app.tr("不需要 VPN", "VPN Not Needed")
+                if let scene = standbyScenario, !scene.name.isEmpty {
+                    return scene.name + " · " + title
+                }
+                return title
+            }
             if app.waitingForNetwork { return app.tr("等待网络恢复…", "Waiting for Network…") }
             if isPreparingConnection { return app.tr("正在判断网络…", "Checking the Network…") }
             if app.activeScenarioNeedsSignIn { return app.tr("还没登录", "Not Signed In") }
@@ -496,9 +510,10 @@ struct HomeView: View {
     private func hero(dialDiameter: CGFloat) -> some View {
         VStack(spacing: 18) {
             DialControl(
-                phase: phase,
-                isDimmed: isIdle && !app.canConnect && !app.activeScenarioNeedsSignIn,
+                phase: app.onDemandStandby ? .connected : phase,
+                isDimmed: !app.onDemandStandby && isIdle && !app.canConnect && !app.activeScenarioNeedsSignIn,
                 diameter: dialDiameter,
+                connectedTint: app.onDemandStandby ? XDialTheme.accent : XDialTheme.success,
                 action: dialTapped
             )
             .disabled(status == "disconnecting")
@@ -509,6 +524,9 @@ struct HomeView: View {
 
             VStack(spacing: 6) {
                 Text(statusTitle)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
                     .font(.system(size: 30, weight: .bold))
                     .foregroundStyle(XDialTheme.ink)
                     .contentTransition(.opacity)
@@ -797,7 +815,7 @@ struct HomeView: View {
                             app.cloudPreferencesDidChange()
                         }
                     )) {
-                        Text(app.tr("自动", "Auto"))
+                        Text(app.tr("自动选场景", "Auto Select"))
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(XDialTheme.inkSecondary)
                     }
@@ -819,44 +837,51 @@ struct HomeView: View {
                 .accessibilityIdentifier("home-scenario-switching")
             }
             if autoScenario, !app.profile.scenarios.isEmpty {
-                Button {
-                    withAnimation(.smooth(duration: 0.25)) {
-                        showingAutoScenarios.toggle()
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(app.tr("当前选择", "Current selection"))
-                            .font(.caption)
-                            .foregroundStyle(XDialTheme.inkSecondary)
-                        Text(app.activeScenario?.name ?? app.tr("未选择场景", "No scenario selected"))
-                            .font(.headline)
-                            .foregroundStyle(XDialTheme.ink)
-                        Label(autoScenarioNote, systemImage: "location.fill")
-                            .font(.footnote)
-                            .foregroundStyle(XDialTheme.inkSecondary)
-                            .contentTransition(.opacity)
-                            .accessibilityIdentifier("home-auto-note")
-                        HStack {
-                            Text(showingAutoScenarios
-                                 ? app.tr("收起场景", "Hide scenarios")
-                                 : app.tr("展开场景 · 手动调整", "Show scenarios · Adjust manually"))
-                            Spacer()
-                            Image(systemName: showingAutoScenarios ? "chevron.up" : "chevron.down")
+                VStack(spacing: 0) {
+                    Button {
+                        withAnimation(.smooth(duration: 0.25)) {
+                            showingAutoScenarios.toggle()
                         }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(XDialTheme.accent)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(app.tr("当前选择", "Current selection"))
+                                .font(.caption)
+                                .foregroundStyle(XDialTheme.inkSecondary)
+                            Text(standbyScenario?.name ?? app.activeScenario?.name ?? app.tr("未选择场景", "No scenario selected"))
+                                .font(.headline)
+                                .foregroundStyle(XDialTheme.ink)
+                            Label(autoScenarioNote, systemImage: "location.fill")
+                                .font(.footnote)
+                                .foregroundStyle(XDialTheme.inkSecondary)
+                                .contentTransition(.opacity)
+                                .accessibilityIdentifier("home-auto-note")
+                            HStack {
+                                Text(showingAutoScenarios
+                                     ? app.tr("收起场景", "Hide scenarios")
+                                     : app.tr("展开场景 · 手动调整", "Show scenarios · Adjust manually"))
+                                Spacer()
+                                Image(systemName: showingAutoScenarios ? "chevron.up" : "chevron.down")
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(XDialTheme.accent)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .contentShape(RoundedRectangle(cornerRadius: XDialTheme.cardRadius, style: .continuous))
+                        .hoverEffect(.highlight)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-                    .background(XDialTheme.surface, in: RoundedRectangle(cornerRadius: XDialTheme.cardRadius))
-                    .contentShape(RoundedRectangle(cornerRadius: XDialTheme.cardRadius, style: .continuous))
-                    .hoverEffect(.highlight)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("home-scenario-disclosure")
+                    .accessibilityValue(showingAutoScenarios
+                                        ? app.tr("已展开", "Expanded")
+                                        : app.tr("已收起", "Collapsed"))
+                    if app.dataUseNoticeAccepted, let ssid = app.currentWiFi, !ssid.isEmpty {
+                        Divider().padding(.leading, 16)
+                        WiFiScenarioShortcut(ssid: ssid)
+                            .disabled(isWorking || switchingScenarioID != nil || isPreparingConnection)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("home-scenario-disclosure")
-                .accessibilityValue(showingAutoScenarios
-                                    ? app.tr("已展开", "Expanded")
-                                    : app.tr("已收起", "Collapsed"))
+                .background(XDialTheme.surface, in: RoundedRectangle(cornerRadius: XDialTheme.cardRadius))
             }
 
             if app.profile.scenarios.isEmpty {

@@ -599,6 +599,10 @@ final class AppState: ObservableObject {
         persistence.defaults.set(Self.dataUseNoticeVersion, forKey: persistence.dataUseNoticeKey)
         dataUseNoticeAccepted = true
         cloudSync.acceptNotice()
+        #if os(iOS)
+        // 确认前待命时启动包只用缓存生成，缺资源的场景没备好；现在补上。
+        refreshOnDemandStandby()
+        #endif
     }
 
     @Published var connectOnOpenEnabled: Bool {
@@ -3507,6 +3511,10 @@ extension AppState {
     /// 停在系统接管后补齐，之后配置改了就重新生成，离开这里时系统连上的就是最新配置。
     /// 有场景缺资源没生成好时不记为完成，下次刷新（回到前台、状态变化、改配置）再补。
     private func refreshHeldStartPackages() {
+        // 先作废还在生成的那份：配置可能刚改回已经备好的样子，那份生成完会换上撤销了的配置。
+        // 作废的生成不会写入（写入前确认没被取消），已备好的启动包保持原样。
+        heldStartRefresh?.cancel()
+        heldStartRefresh = nil
         // 引擎刚报「已断开」时（@Published 在 willSet 里发出）engine.status 可能还是旧值，
         // 这里只看系统接管，隧道是否真的没在运行等下面稍后再确认。
         guard systemOnDemandState == .active, let tunnelManager,
@@ -3514,18 +3522,24 @@ extension AppState {
               let policy = scenarioAutoPolicyProvider?(profile) else { return }
         let inputs = scenarioCatalogInputs(base: profile, policy: policy)
         let activeScenarioID = profile.activeScenarioID
-        heldStartRefresh?.cancel()
         heldStartRefresh = Task { @MainActor [weak self] in
             // 连续修改配置时只生成一次。
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled, let self, self.waitingForNetwork else { return }
             // 在不需要 VPN 的 Wi-Fi 上网络直连可用，缺的规则等资源就地下载；等网络恢复时只用缓存。
-            if await tunnelManager.refreshHeldStartPackages(
+            // 还没确认数据使用说明时也只用缓存，确认后再补（见 acceptDataUseNotice）。
+            let prepared = await tunnelManager.refreshHeldStartPackages(
                 inputs: inputs, activeScenarioID: activeScenarioID, policy: policy,
-                preparingUncached: self.onDemandStandby
-            ), !Task.isCancelled {
-                self.heldStartProfileData = data
+                preparingUncached: self.onDemandStandby && self.dataUseNoticeAccepted
+            )
+            guard !Task.isCancelled else { return }
+            guard self.runtimeProfileData(self.profile) == data else {
+                // 生成期间配置变了却没经过这里：刚换上的已经不是现在的配置，按现在的配置重来。
+                self.heldStartProfileData = nil
+                self.refreshHeldStartPackages()
+                return
             }
+            if prepared { self.heldStartProfileData = data }
         }
     }
 

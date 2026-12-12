@@ -197,5 +197,7 @@ CI 的 `TestEngineDNSSelfHealPicksUpLeftoverState` 一次失败发生在“DNS �
 - 待命时修改配置（例如给其他场景加一条规则）后离开 Office：连上后用的是修改后的配置。
 - 待命时给另一个场景换一个从没下载过的远程规则：`app.on_demand.start_package_refreshed` 不带
   `partial`；离开 Office 后扩展能自动切到那个场景，而不是只提示。
+- 待命时换一个较大的远程规则，下载完之前再改回原样：离开 Office 后连上用的是改回后的配置。
+- 升级后还没确认新版数据使用说明时待命：不下载缺的规则资源（刷新带 `partial`）；确认后补齐。
 - 旧版已开启「换网络后自动连回」时升级：打开 App 后时间线有 `app.on_demand.rules_updated`，
   不用重新连接，回到 Office 时 VPN 就会断开。

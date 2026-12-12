@@ -35,7 +35,12 @@ type wifiVPNPolicy struct {
 // modes mean auto. A Wi-Fi name belongs to the first scenario that lists it, as
 // in PickScenario. With automatic selection off the scenario no longer follows
 // the Wi-Fi, so no network turns the VPN off.
-func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool) (string, error) {
+//
+// placeScenarioID is the scenario a saved place selects right now, or empty.
+// Automatic selection prefers it over any Wi-Fi match, so while it is set only
+// that scenario's own Wi-Fi networks can turn the VPN off: on another
+// scenario's Wi-Fi the place scenario is the one that runs.
+func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool, placeScenarioID string) (string, error) {
 	profile, err := config.ParseRuntimeProfile([]byte(profileJSON))
 	if err != nil {
 		return "", fmt.Errorf("invalid profile")
@@ -44,6 +49,14 @@ func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool) (string, error
 	if strings.TrimSpace(modesJSON) != "" {
 		if err = json.Unmarshal([]byte(modesJSON), &modes); err != nil {
 			return "", fmt.Errorf("invalid Wi-Fi VPN modes")
+		}
+	}
+	// A place pointing at a deleted scenario selects nothing, as on the device.
+	place := ""
+	for index := range profile.Scenarios {
+		if automatic && placeScenarioID != "" && profile.Scenarios[index].ID == placeScenarioID {
+			place = placeScenarioID
+			break
 		}
 	}
 	policy := wifiVPNPolicy{DisconnectSSIDs: []string{}, Scenarios: []wifiVPNScenario{}}
@@ -70,7 +83,8 @@ func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool) (string, error
 			DirectOnly: config.ScenarioRoutesOnlyDirect(profile, scenario),
 		}
 		entry.VPNOff = automatic && len(owned) > 0 &&
-			(mode == WiFiVPNOff || (mode == WiFiVPNAuto && entry.DirectOnly))
+			(mode == WiFiVPNOff || (mode == WiFiVPNAuto && entry.DirectOnly)) &&
+			(place == "" || place == scenario.ID)
 		if entry.VPNOff {
 			policy.DisconnectSSIDs = append(policy.DisconnectSSIDs, owned...)
 		}

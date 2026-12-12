@@ -39,6 +39,15 @@ final class ScenarioAutoPilotTests: XCTestCase {
         XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "connecting", alreadyTracking: true))
     }
 
+    @MainActor
+    func testLocationSessionContinuesWhileStandingByForAutoConnect() {
+        // 在不需要 VPN 的 Wi-Fi 上，系统按规则断开时接管一直开着：断开中、已断开都接着判断地点。
+        XCTAssertTrue(LocationScenarios.keepsMonitoring(status: "disconnecting", alreadyTracking: true, onDemandArmed: true))
+        XCTAssertTrue(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: true, onDemandArmed: true))
+        XCTAssertTrue(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: false, onDemandArmed: true))
+        XCTAssertFalse(LocationScenarios.keepsMonitoring(status: "disconnected", alreadyTracking: true, onDemandArmed: false))
+    }
+
     func testPlaceEntryBoundaryAndDeparture() {
         let home = ScenarioPlace(scenarioID: "home", latitude: 0, longitude: 0)
         func fix(_ latitude: Double) -> CLLocation {

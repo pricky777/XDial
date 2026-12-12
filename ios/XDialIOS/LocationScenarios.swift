@@ -76,7 +76,7 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
         manager.distanceFilter = 50
         manager.pausesLocationUpdatesAutomatically = false
         manager.showsBackgroundLocationIndicator = true
-        app.engine.statusPublisher.combineLatest(app.$profile, app.$dataUseNoticeAccepted)
+        app.engine.statusPublisher.combineLatest(app.$profile, app.$dataUseNoticeAccepted, app.$systemOnDemandState)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.reconcile() }
             .store(in: &subscriptions)
@@ -132,13 +132,22 @@ final class LocationScenarios: NSObject, ObservableObject, CLLocationManagerDele
     }
 
     private var shouldMonitor: Bool {
-        enabled && app?.dataUseNoticeAccepted == true && Self.keepsMonitoring(status: app?.engine.status ?? "", alreadyTracking: tracking)
+        enabled && app?.dataUseNoticeAccepted == true
+            && Self.keepsMonitoring(
+                status: app?.engine.status ?? "",
+                alreadyTracking: tracking,
+                onDemandArmed: app?.systemOnDemandState == .active
+            )
             && ScenarioAutoPilot.isAutoEnabled && !eligiblePlaces.isEmpty
     }
 
-    static func keepsMonitoring(status: String, alreadyTracking: Bool) -> Bool {
+    /// onDemandArmed：系统接管开着。在不需要 VPN 的 Wi-Fi 上待命、等网络恢复时连接意图还在，
+    /// 照常判断地点：命中需要 VPN 的场景时这个 Wi-Fi 不再断开 VPN，系统随即连上。系统按规则断开时
+    /// 接管一直开着，后台的位置更新也不会因此中断。
+    static func keepsMonitoring(status: String, alreadyTracking: Bool, onDemandArmed: Bool = false) -> Bool {
         status == "connected" || status == "action-required"
             || (alreadyTracking && status == "reconnecting")
+            || onDemandArmed
     }
 
     func reconcile() {

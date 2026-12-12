@@ -23,11 +23,14 @@ enum MobileAppRuntime {
             return policy
         }
         // 哪些 Wi-Fi 不需要 VPN：跟着「自动」开关和各场景的设置走，写进系统按需规则。
+        // 位置场景命中时扩展优先选它，名单也以它为准；地点变化时 LocationScenarios 会触发重算。
+        // 命中过期但还没清掉时仍按命中算，最多让 VPN 多连一会儿。
         state.wifiVPNPolicyProvider = { profile in
             WiFiVPNPolicy.make(
                 profile: profile,
                 modes: WiFiVPNModes.load(),
-                automatic: ScenarioAutoPilot.isAutoEnabled
+                automatic: ScenarioAutoPilot.isAutoEnabled,
+                placeScenarioID: LocationScenarios.shared.match?.scenarioID
             )
         }
         state.updateWiFiVPNPolicy()
@@ -93,10 +96,15 @@ final class MobileIntentHost: XDialIntentHosting {
     init(app: AppState) {
         self.app = app
         app.$profile
-            .combineLatest(app.engine.statusPublisher)
+            .combineLatest(app.engine.statusPublisher, app.$systemOnDemandState)
             .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
-            .sink { [weak self] profile, status in
-                self?.publishSnapshot(profile: profile, status: status)
+            .sink { [weak self] profile, status, onDemand in
+                // 与 AppState.waitingForNetwork 相同：系统接管开着、隧道没在运行。
+                self?.publishSnapshot(
+                    profile: profile,
+                    status: status,
+                    autoConnectArmed: status == "disconnected" && onDemand == .active
+                )
             }
             .store(in: &subscriptions)
     }
@@ -210,11 +218,12 @@ final class MobileIntentHost: XDialIntentHosting {
         return app.engine.status
     }
 
-    private func publishSnapshot(profile: Profile, status: String) {
+    private func publishSnapshot(profile: Profile, status: String, autoConnectArmed: Bool) {
         let snapshot = XDialWidgetSnapshot(
             scenarios: profile.scenarios.map { .init(id: $0.id, name: $0.name) },
             activeScenarioID: profile.activeScenarioID,
-            status: status
+            status: status,
+            autoConnectArmed: autoConnectArmed
         )
         guard snapshot != lastSnapshot else { return }
         let scenariosChanged = snapshot.scenarios != lastSnapshot?.scenarios

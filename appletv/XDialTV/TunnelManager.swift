@@ -137,6 +137,25 @@ final class TunnelConfigGenerationQueue: @unchecked Sendable {
     }
 }
 
+/// 交给配置生成队列的取消标记：Swift 任务取消时置位，队列里分几步的工作在步与步之间检查，
+/// 及早让出队列。正在执行的那一步照样做完。
+final class ConfigGenerationCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+}
+
 struct TunnelAcceptanceTarget: Codable, Sendable, Equatable {
     let tag: String
     let label: String
@@ -3434,43 +3453,55 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         let basePath = XDialIdentity.sharedWritableContainerURL(appGroup: kAppGroupIdentifier)?.path ?? ""
         guard !basePath.isEmpty, !inputs.isEmpty else { return ScenarioCatalogBuild() }
         let buildID = scenarioCatalogBuildState.begin(policy: policy)
-        let generated: (entries: [String: Data], retryLater: Bool) = await withCheckedContinuation { continuation in
-            Self.configGenerationQueue.submit {
-                var entries: [String: Data] = [:]
-                var retryLater = false
-                for input in inputs.prefix(ScenarioSwitchCatalog.maxEntries) {
-                    let session: StartSession
-                    switch Self.catalogStartSession(
-                        for: input, basePath: basePath, preparingUncached: preparingUncached
-                    ) {
-                    case .ready(let ready):
-                        session = ready
-                    case .retryLater:
-                        retryLater = true
-                        appLog("scenario catalog: skipped \(input.scenarioID), resources not ready")
-                        continue
-                    case .unavailable:
-                        appLog("scenario catalog: skipped \(input.scenarioID), config generation failed")
-                        continue
+        // 生成和连接共用一条串行队列。这次构建作废（例如待命时用户马上要连接）后不再为剩下的
+        // 场景生成或下载，免得新连接排在一串过时的下载后面。
+        let cancellation = ConfigGenerationCancellation()
+        let generated: (entries: [String: Data], retryLater: Bool) = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.configGenerationQueue.submit {
+                    var entries: [String: Data] = [:]
+                    var retryLater = false
+                    for input in inputs.prefix(ScenarioSwitchCatalog.maxEntries) {
+                        if cancellation.isCancelled {
+                            retryLater = true
+                            appLog("scenario catalog: build cancelled")
+                            break
+                        }
+                        let session: StartSession
+                        switch Self.catalogStartSession(
+                            for: input, basePath: basePath, preparingUncached: preparingUncached
+                        ) {
+                        case .ready(let ready):
+                            session = ready
+                        case .retryLater:
+                            retryLater = true
+                            appLog("scenario catalog: skipped \(input.scenarioID), resources not ready")
+                            continue
+                        case .unavailable:
+                            appLog("scenario catalog: skipped \(input.scenarioID), config generation failed")
+                            continue
+                        }
+                        var parameters = session.parameters
+                        parameters["acceptance_plan"] = input.acceptancePlanJSON
+                        parameters["allow_insecure"] = input.allowInsecure ? "true" : "false"
+                        if let anyConnect = input.anyConnect {
+                            parameters["server"] = anyConnect.server
+                            parameters["username"] = anyConnect.username
+                            parameters["password"] = anyConnect.password
+                        }
+                        let envelope = OnDemandStartEnvelope(
+                            transport: input.anyConnect == nil ? "standalone" : "anyconnect",
+                            parameters: parameters,
+                            configJSON: session.configJSON
+                        )
+                        guard envelope.isValid, let data = try? JSONEncoder().encode(envelope) else { continue }
+                        entries[input.scenarioID] = data
                     }
-                    var parameters = session.parameters
-                    parameters["acceptance_plan"] = input.acceptancePlanJSON
-                    parameters["allow_insecure"] = input.allowInsecure ? "true" : "false"
-                    if let anyConnect = input.anyConnect {
-                        parameters["server"] = anyConnect.server
-                        parameters["username"] = anyConnect.username
-                        parameters["password"] = anyConnect.password
-                    }
-                    let envelope = OnDemandStartEnvelope(
-                        transport: input.anyConnect == nil ? "standalone" : "anyconnect",
-                        parameters: parameters,
-                        configJSON: session.configJSON
-                    )
-                    guard envelope.isValid, let data = try? JSONEncoder().encode(envelope) else { continue }
-                    entries[input.scenarioID] = data
+                    continuation.resume(returning: (entries, retryLater))
                 }
-                continuation.resume(returning: (entries, retryLater))
             }
+        } onCancel: {
+            cancellation.cancel()
         }
         let entries = generated.entries
         var build = ScenarioCatalogBuild(retryLater: generated.retryLater)

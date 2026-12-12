@@ -190,6 +190,9 @@ CI 的 `TestEngineDNSSelfHealPicksUpLeftoverState` 一次失败发生在“DNS �
 - 已连接时回到 Office：系统断开 VPN，主屏回到「不需要 VPN」。记下时间线里的 `stop_reason`；
   开启了意外断线通知时，确认没有「正在重连」横幅。
 - 待命时点拨盘：取消系统接管，回到未连接；离开 Office 也不再自动连接。
+- 待命时看控制中心的 XDial 开关：显示为开（「自动连接」）。关掉后回到未连接，离开 Office 也不再自动连接。
+- 打开「地点场景」，在 Office 所在处给一个需要 VPN 的场景 B 存地点：连着 Office 点连接后不会停在
+  「不需要 VPN」，匹配到地点后自动连上，扩展选 B；已连接时走进 Office，VPN 不会断开。
 - 待命时关掉「自动」、手动选另一个场景，或把场景改成「保持连接」：立即按当前配置连接。
 - 待命时修改配置（例如给其他场景加一条规则）后离开 Office：连上后用的是修改后的配置。
 - 待命时给另一个场景换一个从没下载过的远程规则：`app.on_demand.start_package_refreshed` 不带

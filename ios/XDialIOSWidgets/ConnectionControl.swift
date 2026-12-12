@@ -12,13 +12,13 @@ struct ConnectionControl: ControlWidget {
         StaticControlConfiguration(
             kind: XDialWidgetSnapshot.connectionControlKind,
             provider: Provider()
-        ) { isOn in
+        ) { value in
             ControlWidgetToggle(
                 "XDial",
-                isOn: isOn,
+                isOn: value.isOn,
                 action: SetXDialConnectionIntent()
             ) { isOn in
-                Label(isOn ? "已连接" : "未连接", systemImage: "power")
+                Label(isOn ? (value.autoConnectArmed ? "自动连接" : "已连接") : "未连接", systemImage: "power")
             }
             .tint(.green)
         }
@@ -28,17 +28,28 @@ struct ConnectionControl: ControlWidget {
 }
 
 extension ConnectionControl {
-    struct Provider: ControlValueProvider {
-        var previewValue: Bool { false }
+    /// 开关的状态。系统接管开着、隧道没在运行（在不需要 VPN 的 Wi-Fi 上待命，或等网络恢复）时
+    /// 连接意图还在：显示为开，再点一下就是取消接管。
+    struct ToggleState: Sendable {
+        var isOn: Bool
+        var autoConnectArmed = false
+    }
 
-        func currentValue() async throws -> Bool {
-            if let systemValue = await Self.systemTunnelIsActive() {
+    struct Provider: ControlValueProvider {
+        var previewValue: ToggleState { ToggleState(isOn: false) }
+
+        func currentValue() async throws -> ToggleState {
+            if let systemValue = await Self.systemTunnelValue() {
                 return systemValue
             }
-            return XDialWidgetSnapshot.load()?.isConnectionActive ?? false
+            let snapshot = XDialWidgetSnapshot.load()
+            return ToggleState(
+                isOn: snapshot?.isConnectionActive ?? false,
+                autoConnectArmed: snapshot?.autoConnectArmed == true
+            )
         }
 
-        private static func systemTunnelIsActive() async -> Bool? {
+        private static func systemTunnelValue() async -> ToggleState? {
             guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences() else {
                 return nil
             }
@@ -46,13 +57,14 @@ extension ConnectionControl {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?
                     .providerBundleIdentifier == XDialWidgetSnapshot.tunnelBundleIdentifier
             }) else {
-                return false
+                return ToggleState(isOn: false)
             }
             switch manager.connection.status {
             case .connected, .connecting, .reasserting:
-                return true
+                return ToggleState(isOn: true)
             default:
-                return false
+                // 用户断开时先停掉系统接管再断开，所以这里开着就是还要自动连接。
+                return ToggleState(isOn: manager.isOnDemandEnabled, autoConnectArmed: manager.isOnDemandEnabled)
             }
         }
     }

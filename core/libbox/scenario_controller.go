@@ -11,8 +11,8 @@ func PickScenario(scenariosJSON, regionsJSON, ssid, country string) (string, err
 }
 
 // WiFiVPNPolicy exposes which Wi-Fi networks keep the VPN off to gomobile.
-func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool) (string, error) {
-	return mobile.WiFiVPNPolicy(profileJSON, modesJSON, automatic)
+func WiFiVPNPolicy(profileJSON, modesJSON string, automatic bool, placeScenarioID string) (string, error) {
+	return mobile.WiFiVPNPolicy(profileJSON, modesJSON, automatic, placeScenarioID)
 }
 
 type ScenarioController struct{ controller *mobile.ScenarioController }

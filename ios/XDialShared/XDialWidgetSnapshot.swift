@@ -19,9 +19,13 @@ struct XDialWidgetSnapshot: Codable, Equatable, Sendable {
     var activeScenarioID: String
     /// 与 TunnelEngine.status 相同的取值（connected / connecting / disconnected …）。
     var status: String
+    /// 系统接管开着、隧道没在运行（在不需要 VPN 的 Wi-Fi 上待命，或等网络恢复）：
+    /// 连接意图还在，开关显示为开。旧版快照没有这一项。
+    var autoConnectArmed: Bool? = nil
 
     var isConnectionActive: Bool {
         ["connected", "connecting", "checking", "action-required", "reconnecting"].contains(status)
+            || autoConnectArmed == true
     }
 
     var activeScenarioName: String? {

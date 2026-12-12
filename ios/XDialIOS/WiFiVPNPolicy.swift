@@ -45,13 +45,20 @@ struct WiFiVPNPolicy: Decodable, Equatable, Sendable {
         self.scenarios = scenarios
     }
 
-    static func make(profile: Profile, modes: [String: String], automatic: Bool) -> WiFiVPNPolicy {
+    /// placeScenarioID：位置场景此刻选中的场景。自动选场景时它优先于 Wi-Fi，
+    /// 这期间只有它自己的 Wi-Fi 会断开 VPN。
+    static func make(
+        profile: Profile,
+        modes: [String: String],
+        automatic: Bool,
+        placeScenarioID: String? = nil
+    ) -> WiFiVPNPolicy {
         guard let profileData = try? JSONEncoder().encode(profile),
               let modesData = try? JSONEncoder().encode(modes),
               let profileJSON = String(data: profileData, encoding: .utf8),
               let modesJSON = String(data: modesData, encoding: .utf8) else { return .empty }
         var error: NSError?
-        let raw = LibboxWiFiVPNPolicy(profileJSON, modesJSON, automatic, &error)
+        let raw = LibboxWiFiVPNPolicy(profileJSON, modesJSON, automatic, placeScenarioID ?? "", &error)
         guard error == nil, let data = raw.data(using: .utf8),
               let policy = try? JSONDecoder().decode(WiFiVPNPolicy.self, from: data) else {
             appLog("WiFiVPNPolicy: evaluation failed \(error?.localizedDescription ?? "invalid result")")

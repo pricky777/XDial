@@ -310,7 +310,8 @@ protocol TunnelManaging: AnyObject {
         keepingOthers: Bool
     ) async -> String?
     /// 系统接管、隧道没在运行时，按最新配置重建场景目录，并把系统冷启动要用的启动包换成当前场景的新包。
-    /// preparingUncached：网络直连可用，缓存里缺的规则等资源就地下载。全部场景都生成好时返回 true。
+    /// preparingUncached：网络直连可用，缓存里缺的规则等资源就地下载。换好启动包、且没有场景
+    /// 因资源没准备好要下次再补时返回 true（配置本身生成不了的场景不会重试）。
     func refreshHeldStartPackages(
         inputs: [ScenarioCatalogInput],
         activeScenarioID: String,

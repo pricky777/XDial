@@ -126,7 +126,7 @@ func (o *vpnOutbound) ListenPacketWithDestination(ctx context.Context, destinati
 		if preferredPort != 0 {
 			raw, err = o.line.ListenUDP(&net.UDPAddr{Port: int(preferredPort)})
 			if err == nil {
-				return newVPNPeerFilteredPacketConn(raw, concreteDest), nil
+				return newVPNPeerFilteredPacketConn(raw), nil
 			}
 			if errors.Is(err, errAnyConnectLineUnavailable) {
 				return nil, err
@@ -136,7 +136,7 @@ func (o *vpnOutbound) ListenPacketWithDestination(ctx context.Context, destinati
 		if err != nil {
 			return nil, err
 		}
-		return newVPNPeerFilteredPacketConn(raw, concreteDest), nil
+		return newVPNPeerFilteredPacketConn(raw), nil
 	}
 
 	var (
@@ -190,59 +190,124 @@ func vpnPreferredLocalUDPPort(ctx context.Context) uint16 {
 
 const vpnMaxContactedUDPPeers = 256
 
+type vpnContactedPeerEntry struct {
+	seq       uint64
+	confirmed bool
+	inflight  int
+}
+
 // vpnPeerFilteredPacketConn restricts inbound datagrams on an unconnected
 // AnyConnect UDP socket to peers (IP:port) that this UDP association has
 // actually sent to (Address-and-Port-Dependent Filtering). Multiple contacted
 // destinations still share one local source port (EIM), while unsolicited
 // datagrams from uncontacted VPN peers are dropped.
+//
+// Peers are admitted while a WriteTo is in flight so concurrent fast replies
+// are not dropped before WriteTo returns; if the first WriteTo fails with no
+// prior or concurrent successful send, the tentative entry is rolled back
+// without evicting or deleting previously confirmed peers.
 type vpnPeerFilteredPacketConn struct {
 	net.PacketConn
 	mu       sync.RWMutex
-	peers    map[netip.AddrPort]uint64
+	peers    map[netip.AddrPort]*vpnContactedPeerEntry
 	seq      uint64
 	maxPeers int
 }
 
-func newVPNPeerFilteredPacketConn(conn net.PacketConn, initialPeer M.Socksaddr) *vpnPeerFilteredPacketConn {
-	wrapped := &vpnPeerFilteredPacketConn{
+func newVPNPeerFilteredPacketConn(conn net.PacketConn) *vpnPeerFilteredPacketConn {
+	return &vpnPeerFilteredPacketConn{
 		PacketConn: conn,
-		peers:      make(map[netip.AddrPort]uint64, 4),
+		peers:      make(map[netip.AddrPort]*vpnContactedPeerEntry, 4),
 		maxPeers:   vpnMaxContactedUDPPeers,
 	}
-	if peer, ok := adapter.XDialDirectPeerKey(initialPeer); ok {
-		wrapped.recordPeer(peer)
-	}
-	return wrapped
 }
 
-func (c *vpnPeerFilteredPacketConn) recordPeer(peer netip.AddrPort) {
+func (c *vpnPeerFilteredPacketConn) beginWrite(peer netip.AddrPort) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if entry, exists := c.peers[peer]; exists {
+		entry.inflight++
+		return
+	}
 	c.seq++
-	if _, exists := c.peers[peer]; !exists && len(c.peers) >= c.maxPeers {
+	c.peers[peer] = &vpnContactedPeerEntry{
+		seq:      c.seq,
+		inflight: 1,
+	}
+}
+
+func (c *vpnPeerFilteredPacketConn) endWrite(peer netip.AddrPort, succeeded bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, exists := c.peers[peer]
+	if !exists {
+		if !succeeded {
+			return
+		}
+		c.seq++
+		c.peers[peer] = &vpnContactedPeerEntry{
+			seq:       c.seq,
+			confirmed: true,
+		}
+		c.evictOverflowLocked(peer)
+		return
+	}
+	if entry.inflight > 0 {
+		entry.inflight--
+	}
+	if succeeded {
+		c.seq++
+		entry.seq = c.seq
+		entry.confirmed = true
+		c.evictOverflowLocked(peer)
+		return
+	}
+	if !entry.confirmed && entry.inflight == 0 {
+		delete(c.peers, peer)
+	}
+}
+
+func (c *vpnPeerFilteredPacketConn) evictOverflowLocked(keep netip.AddrPort) {
+	for len(c.peers) > c.maxPeers {
 		var oldestPeer netip.AddrPort
 		var oldestSeq uint64 = math.MaxUint64
-		for p, s := range c.peers {
-			if s < oldestSeq {
-				oldestSeq = s
-				oldestPeer = p
+		found := false
+		for p, entry := range c.peers {
+			if p == keep || entry.inflight > 0 {
+				continue
 			}
+			if !found || entry.seq < oldestSeq {
+				oldestSeq = entry.seq
+				oldestPeer = p
+				found = true
+			}
+		}
+		if !found {
+			break
 		}
 		delete(c.peers, oldestPeer)
 	}
-	c.peers[peer] = c.seq
 }
 
 func (c *vpnPeerFilteredPacketConn) allowPeer(peer netip.AddrPort) bool {
 	c.mu.RLock()
-	_, ok := c.peers[peer]
+	entry, ok := c.peers[peer]
+	allowed := ok && (entry.confirmed || entry.inflight > 0)
 	c.mu.RUnlock()
-	return ok
+	return allowed
 }
 
 func (c *vpnPeerFilteredPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
-	if peer, ok := adapter.XDialDirectPeerKey(M.SocksaddrFromNet(addr)); ok {
-		c.recordPeer(peer)
+	peer, hasPeer := adapter.XDialDirectPeerKey(M.SocksaddrFromNet(addr))
+	if hasPeer {
+		c.beginWrite(peer)
+		succeeded := false
+		defer func() {
+			c.endWrite(peer, succeeded)
+		}()
+		n, err := c.PacketConn.WriteTo(p, addr)
+		succeeded = err == nil
+		return n, err
 	}
 	return c.PacketConn.WriteTo(p, addr)
 }

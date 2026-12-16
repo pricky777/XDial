@@ -2054,7 +2054,6 @@ func (l *Libbox) createAnyConnectRuntimeCapabilityContext(ctx context.Context, c
 			"AnyConnect session ended immediately after connect",
 		)
 	}
-	configureVPNBridgeInboundUDP(bridge)
 	bridge.Start(cSess)
 	capability := &anyConnectRuntimeCapability{
 		vpn:      l.vpn,
@@ -3669,7 +3668,6 @@ func (l *Libbox) reconnectAnyConnect(
 			budget.settle()
 			continue
 		}
-		configureVPNBridgeInboundUDP(bridge)
 		bridge.Start(cSess)
 
 		l.mu.Lock()

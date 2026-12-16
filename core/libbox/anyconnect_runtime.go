@@ -127,13 +127,6 @@ func (l *anyConnectLineRuntime) ListenUDP(
 	return bridge.ListenUDP(local)
 }
 
-func configureVPNBridgeInboundUDP(bridge *engine.VPNBridge) {
-	if bridge == nil {
-		return
-	}
-	bridge.EnableInboundUDP(engine.InboundUDPConfig{})
-}
-
 func (l *anyConnectLineRuntime) Exchange(
 	ctx context.Context,
 	message *mDNS.Msg,

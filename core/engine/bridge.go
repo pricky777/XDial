@@ -76,7 +76,6 @@ type VPNBridge struct {
 	downPackets  atomic.Uint64
 	downBytes    atomic.Uint64
 	inboundAudit *inboundTCPAudit
-	inboundUDP   atomic.Pointer[inboundUDPForwarder]
 }
 
 type VPNBridgeStats struct {
@@ -158,15 +157,13 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 		NIC:         nicID,
 	})
 
-	b := &VPNBridge{
+	return &VPNBridge{
 		s:            s,
 		ep:           ep,
 		addr:         addr,
 		releaseIn:    sslconvpn.ReleasePayloadBuffer,
 		inboundAudit: newInboundTCPAudit(),
-	}
-	s.SetTransportProtocolHandler(udp.ProtocolNumber, b.handleUnmatchedInboundUDP)
-	return b, nil
+	}, nil
 }
 
 // configureBridgeTCP sets the TCP behaviour of the netstack that terminates
@@ -429,8 +426,8 @@ func (b *VPNBridge) DialUDP(laddr, raddr *net.UDPAddr) (net.Conn, error) {
 // When laddr specifies a non-zero Port, gVisor binds that exact tunnel source
 // port so peer protocols expecting symmetric fixed ports (e.g. macOS Screen
 // Sharing High Performance UDP 5900/5901) receive replies on the matching
-// 4-tuple. Any inbound loopback forwarding session on the same port is evicted
-// because the newly bound endpoint now owns that port directly in gVisor.
+// 4-tuple. Unmatched inbound UDP packets to unbound ports remain rejected
+// directly by gVisor with ICMP Port Unreachable.
 func (b *VPNBridge) ListenUDP(laddr *net.UDPAddr) (net.PacketConn, error) {
 	var port uint16
 	if laddr != nil && laddr.Port > 0 {
@@ -438,9 +435,6 @@ func (b *VPNBridge) ListenUDP(laddr *net.UDPAddr) (net.PacketConn, error) {
 			return nil, fmt.Errorf("invalid UDP local port %d", laddr.Port)
 		}
 		port = uint16(laddr.Port)
-		if forwarder := b.inboundUDP.Load(); forwarder != nil {
-			forwarder.evictPort(port)
-		}
 	}
 	la := &tcpip.FullAddress{
 		NIC:  nicID,
@@ -454,18 +448,67 @@ func (b *VPNBridge) ListenUDP(laddr *net.UDPAddr) (net.PacketConn, error) {
 	return &bridgeUDPConn{UDPConn: conn}, nil
 }
 
+// bridgeUDPConn wraps gonet.UDPConn to normalize IPv4 destination addresses
+// (including 16-byte 4-in-6 net.IP slices and non-*net.UDPAddr values) into
+// 4-byte IPv4 *net.UDPAddr values required by gVisor's IPv4 UDP endpoint.
+type bridgeUDPConn struct {
+	*gonet.UDPConn
+}
+
+func (c *bridgeUDPConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, addr, err := c.UDPConn.ReadFrom(p)
+	if err != nil {
+		return n, addr, err
+	}
+	if normalized, ok := normalizeIPv4UDPAddr(addr); ok {
+		return n, normalized, nil
+	}
+	return n, addr, nil
+}
+
+func (c *bridgeUDPConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if addr == nil {
+		return c.UDPConn.WriteTo(p, nil)
+	}
+	normalized, ok := normalizeIPv4UDPAddr(addr)
+	if !ok {
+		return 0, fmt.Errorf("AnyConnect UDP destination must be IPv4: %v", addr)
+	}
+	return c.UDPConn.WriteTo(p, normalized)
+}
+
+func normalizeIPv4UDPAddr(addr net.Addr) (*net.UDPAddr, bool) {
+	switch v := addr.(type) {
+	case *net.UDPAddr:
+		if v == nil || v.Port <= 0 || v.Port > 65535 {
+			return nil, false
+		}
+		ip4 := v.IP.To4()
+		if ip4 == nil {
+			return nil, false
+		}
+		return &net.UDPAddr{IP: ip4, Port: v.Port}, true
+	default:
+		if v == nil {
+			return nil, false
+		}
+		ap, err := netip.ParseAddrPort(v.String())
+		if err != nil || !ap.Addr().Unmap().Is4() || ap.Port() == 0 {
+			return nil, false
+		}
+		a4 := ap.Addr().Unmap().As4()
+		return &net.UDPAddr{IP: net.IP(a4[:]), Port: int(ap.Port())}, true
+	}
+}
+
 func (b *VPNBridge) Close() {
 	b.mtuWatchMu.Lock()
 	b.closed = true
 	stop := b.stopMTUWatch
 	b.stopMTUWatch = nil
-	forwarder := b.inboundUDP.Swap(nil)
 	b.mtuWatchMu.Unlock()
 	if stop != nil {
 		stop()
-	}
-	if forwarder != nil {
-		forwarder.Close()
 	}
 	b.ep.Close()
 	b.s.Close()

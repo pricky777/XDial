@@ -186,7 +186,7 @@ DNS 持续超时，且已有业务超时证据或隧道 IP 探针也出现瞬态
 入口：[AnyConnect 运行能力](core/libbox/anyconnect_runtime.go)、
 [恢复门](core/libbox/line_recovery_gate.go)、[宿主报告](macos/Shared/LineRecoveryConditionsIPC.swift)。
 
-AnyConnect 数据面（`VPNBridge` + `vpn` outbound）在 UDP 路径上按关联共享无连接 gVisor UDP socket（EIM），优先保留应用已绑定的非零本地源端口（冲突时回退临时端口）；发往隧道本机 IPv4 且未命中已绑定出站端口的入站 UDP 包（排除 53 / 5353 与保留端口）经有界会话表转发至本机回环并原端口回送，若本地无监听则返回 ICMP Port Unreachable，一旦出站绑定该端口即无冲突接管。
+AnyConnect 数据面（`VPNBridge` + `vpn` outbound）在 UDP 路径上按关联共享无连接 gVisor UDP socket（EIM），优先保留应用已绑定的非零本地源端口（冲突时回退临时端口）；所有 UDP 转发均经 sing-box 路由到 `vpn` outbound 后在 gVisor 内绑定，未命中已绑定端口的入站 UDP 包由 gVisor 直接返回 ICMP Port Unreachable，不向本机回环转发未授权的入站流量。
 
 ## 4. DNS
 

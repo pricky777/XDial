@@ -3,9 +3,11 @@ package libbox
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 
 	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
@@ -117,16 +119,24 @@ func (o *vpnOutbound) ListenPacketWithDestination(ctx context.Context, destinati
 	concreteDest := M.SocksaddrFrom(addr, destination.Port)
 	preferredPort := vpnPreferredLocalUDPPort(ctx)
 	open := func(_ context.Context) (net.PacketConn, error) {
+		var (
+			raw net.PacketConn
+			err error
+		)
 		if preferredPort != 0 {
-			conn, err := o.line.ListenUDP(&net.UDPAddr{Port: int(preferredPort)})
+			raw, err = o.line.ListenUDP(&net.UDPAddr{Port: int(preferredPort)})
 			if err == nil {
-				return conn, nil
+				return newVPNPeerFilteredPacketConn(raw, concreteDest), nil
 			}
 			if errors.Is(err, errAnyConnectLineUnavailable) {
 				return nil, err
 			}
 		}
-		return o.line.ListenUDP(nil)
+		raw, err = o.line.ListenUDP(nil)
+		if err != nil {
+			return nil, err
+		}
+		return newVPNPeerFilteredPacketConn(raw, concreteDest), nil
 	}
 
 	var (
@@ -175,6 +185,79 @@ func vpnPreferredLocalUDPPort(ctx context.Context) uint16 {
 		return metadata.Source.Port
 	default:
 		return 0
+	}
+}
+
+const vpnMaxContactedUDPPeers = 256
+
+// vpnPeerFilteredPacketConn restricts inbound datagrams on an unconnected
+// AnyConnect UDP socket to peers (IP:port) that this UDP association has
+// actually sent to (Address-and-Port-Dependent Filtering). Multiple contacted
+// destinations still share one local source port (EIM), while unsolicited
+// datagrams from uncontacted VPN peers are dropped.
+type vpnPeerFilteredPacketConn struct {
+	net.PacketConn
+	mu       sync.RWMutex
+	peers    map[netip.AddrPort]uint64
+	seq      uint64
+	maxPeers int
+}
+
+func newVPNPeerFilteredPacketConn(conn net.PacketConn, initialPeer M.Socksaddr) *vpnPeerFilteredPacketConn {
+	wrapped := &vpnPeerFilteredPacketConn{
+		PacketConn: conn,
+		peers:      make(map[netip.AddrPort]uint64, 4),
+		maxPeers:   vpnMaxContactedUDPPeers,
+	}
+	if peer, ok := adapter.XDialDirectPeerKey(initialPeer); ok {
+		wrapped.recordPeer(peer)
+	}
+	return wrapped
+}
+
+func (c *vpnPeerFilteredPacketConn) recordPeer(peer netip.AddrPort) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq++
+	if _, exists := c.peers[peer]; !exists && len(c.peers) >= c.maxPeers {
+		var oldestPeer netip.AddrPort
+		var oldestSeq uint64 = math.MaxUint64
+		for p, s := range c.peers {
+			if s < oldestSeq {
+				oldestSeq = s
+				oldestPeer = p
+			}
+		}
+		delete(c.peers, oldestPeer)
+	}
+	c.peers[peer] = c.seq
+}
+
+func (c *vpnPeerFilteredPacketConn) allowPeer(peer netip.AddrPort) bool {
+	c.mu.RLock()
+	_, ok := c.peers[peer]
+	c.mu.RUnlock()
+	return ok
+}
+
+func (c *vpnPeerFilteredPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if peer, ok := adapter.XDialDirectPeerKey(M.SocksaddrFromNet(addr)); ok {
+		c.recordPeer(peer)
+	}
+	return c.PacketConn.WriteTo(p, addr)
+}
+
+func (c *vpnPeerFilteredPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.PacketConn.ReadFrom(p)
+		if err != nil {
+			return n, addr, err
+		}
+		peer, ok := adapter.XDialDirectPeerKey(M.SocksaddrFromNet(addr))
+		if !ok || !c.allowPeer(peer) {
+			continue
+		}
+		return n, addr, nil
 	}
 }
 

@@ -142,7 +142,9 @@ func TestTransparentSOCKSUDPMultipleDestinationsOnVPNBridge(t *testing.T) {
 		}
 	}
 
-	// Unsolicited packet from a third VPN peer to the shared port must reach the association.
+	// Unsolicited packets from an uncontacted third-party peer or an uncontacted
+	// port on a contacted peer must be dropped, while replies from both contacted
+	// peers still arrive normally over the shared EIM source port.
 	session.PayloadIn <- &proto.Payload{
 		Type: 0x00,
 		Data: buildInboundTunnelUDPPacket(
@@ -150,16 +152,65 @@ func TestTransparentSOCKSUDPMultipleDestinationsOnVPNBridge(t *testing.T) {
 			netip.MustParseAddr("10.0.0.2"),
 			3479,
 			sharedPort,
-			[]byte("full-cone-vpn"),
+			[]byte("unsolicited-third-party"),
 		),
 	}
-	buf := make([]byte, 64)
-	n, from, err := conn.ReadFrom(buf)
-	if err != nil {
-		t.Fatalf("ReadFrom unsolicited VPN peer: %v", err)
+	session.PayloadIn <- &proto.Payload{
+		Type: 0x00,
+		Data: buildInboundTunnelUDPPacket(
+			netip.MustParseAddr("192.0.2.10"),
+			netip.MustParseAddr("10.0.0.2"),
+			9999,
+			sharedPort,
+			[]byte("uncontacted-port"),
+		),
 	}
-	if string(buf[:n]) != "full-cone-vpn" || from.String() != "192.0.2.30:3479" {
-		t.Fatalf("got %q from %v, want full-cone-vpn from 192.0.2.30:3479", buf[:n], from)
+	session.PayloadIn <- &proto.Payload{
+		Type: 0x00,
+		Data: buildInboundTunnelUDPPacket(
+			netip.MustParseAddr("192.0.2.10"),
+			netip.MustParseAddr("10.0.0.2"),
+			3479,
+			sharedPort,
+			[]byte("reply-a"),
+		),
+	}
+	session.PayloadIn <- &proto.Payload{
+		Type: 0x00,
+		Data: buildInboundTunnelUDPPacket(
+			netip.MustParseAddr("192.0.2.20"),
+			netip.MustParseAddr("10.0.0.2"),
+			3479,
+			sharedPort,
+			[]byte("reply-b"),
+		),
+	}
+	wantReplies := map[string]string{
+		"192.0.2.10:3479": "reply-a",
+		"192.0.2.20:3479": "reply-b",
+	}
+	gotReplies := make(map[string]string, len(wantReplies))
+	buf := make([]byte, 64)
+	for len(gotReplies) < len(wantReplies) {
+		n, from, err := conn.ReadFrom(buf)
+		if err != nil {
+			t.Fatalf("ReadFrom contacted VPN peer (%d/%d): %v", len(gotReplies), len(wantReplies), err)
+		}
+		got := string(buf[:n])
+		want, ok := wantReplies[from.String()]
+		if !ok {
+			t.Fatalf("received unexpected packet %q from uncontacted peer %v", got, from)
+		}
+		if got != want {
+			t.Fatalf("peer %v sent %q, want %q", from, got, want)
+		}
+		gotReplies[from.String()] = got
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if n, from, err := conn.ReadFrom(buf); err == nil {
+		t.Fatalf("unexpected extra packet %q from %v after contacted replies", buf[:n], from)
 	}
 }
 

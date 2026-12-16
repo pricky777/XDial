@@ -209,11 +209,13 @@ func (f *fakeVPNPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return len(p), nil
 }
 
-func (f *fakeVPNPacketConn) Close() error                       { return nil }
-func (f *fakeVPNPacketConn) LocalAddr() net.Addr                { return &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 5901} }
-func (f *fakeVPNPacketConn) SetDeadline(time.Time) error        { return nil }
-func (f *fakeVPNPacketConn) SetReadDeadline(time.Time) error    { return nil }
-func (f *fakeVPNPacketConn) SetWriteDeadline(time.Time) error   { return nil }
+func (f *fakeVPNPacketConn) Close() error { return nil }
+func (f *fakeVPNPacketConn) LocalAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(10, 0, 0, 2), Port: 5901}
+}
+func (f *fakeVPNPacketConn) SetDeadline(time.Time) error      { return nil }
+func (f *fakeVPNPacketConn) SetReadDeadline(time.Time) error  { return nil }
+func (f *fakeVPNPacketConn) SetWriteDeadline(time.Time) error { return nil }
 
 func TestVPNPeerFilteredPacketConnRollsBackFirstWriteFailureAndPreservesConfirmedPeers(t *testing.T) {
 	peerA := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 10), Port: 5901}

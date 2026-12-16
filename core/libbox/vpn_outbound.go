@@ -208,10 +208,11 @@ type vpnContactedPeerEntry struct {
 // without evicting or deleting previously confirmed peers.
 type vpnPeerFilteredPacketConn struct {
 	net.PacketConn
-	mu       sync.RWMutex
-	peers    map[netip.AddrPort]*vpnContactedPeerEntry
-	seq      uint64
-	maxPeers int
+	mu             sync.RWMutex
+	peers          map[netip.AddrPort]*vpnContactedPeerEntry
+	confirmedCount int
+	seq            uint64
+	maxPeers       int
 }
 
 func newVPNPeerFilteredPacketConn(conn net.PacketConn) *vpnPeerFilteredPacketConn {
@@ -249,6 +250,7 @@ func (c *vpnPeerFilteredPacketConn) endWrite(peer netip.AddrPort, succeeded bool
 			seq:       c.seq,
 			confirmed: true,
 		}
+		c.confirmedCount++
 		c.evictOverflowLocked(peer)
 		return
 	}
@@ -258,22 +260,29 @@ func (c *vpnPeerFilteredPacketConn) endWrite(peer netip.AddrPort, succeeded bool
 	if succeeded {
 		c.seq++
 		entry.seq = c.seq
-		entry.confirmed = true
+		if !entry.confirmed {
+			entry.confirmed = true
+			c.confirmedCount++
+		}
 		c.evictOverflowLocked(peer)
 		return
 	}
 	if !entry.confirmed && entry.inflight == 0 {
 		delete(c.peers, peer)
+		return
+	}
+	if entry.confirmed && entry.inflight == 0 && c.confirmedCount > c.maxPeers {
+		c.evictOverflowLocked(netip.AddrPort{})
 	}
 }
 
 func (c *vpnPeerFilteredPacketConn) evictOverflowLocked(keep netip.AddrPort) {
-	for len(c.peers) > c.maxPeers {
+	for c.confirmedCount > c.maxPeers {
 		var oldestPeer netip.AddrPort
 		var oldestSeq uint64 = math.MaxUint64
 		found := false
 		for p, entry := range c.peers {
-			if p == keep || entry.inflight > 0 {
+			if p == keep || !entry.confirmed || entry.inflight > 0 {
 				continue
 			}
 			if !found || entry.seq < oldestSeq {
@@ -286,6 +295,7 @@ func (c *vpnPeerFilteredPacketConn) evictOverflowLocked(keep netip.AddrPort) {
 			break
 		}
 		delete(c.peers, oldestPeer)
+		c.confirmedCount--
 	}
 }
 

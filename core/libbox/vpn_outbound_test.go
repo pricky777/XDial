@@ -400,3 +400,89 @@ func TestVPNPeerFilteredPacketConnAllowsConcurrentFastReplyAndHandlesConcurrentW
 		t.Fatalf("after-b2 = %q from %v, want after-b2 from %v", buf[:n], from, peerB)
 	}
 }
+
+func TestVPNPeerFilteredPacketConnFullTableConcurrentResendDoesNotEvictForTentativePeer(t *testing.T) {
+	peerA := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 101), Port: 5901}
+	peerB := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 102), Port: 5901}
+	peerC := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 103), Port: 5901}
+	peerD := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 104), Port: 5901}
+
+	enteredC := make(chan struct{})
+	releaseC := make(chan struct{})
+
+	raw := newFakeVPNPacketConn(func(p []byte, addr net.Addr) (int, error) {
+		if addr.String() == peerC.String() {
+			close(enteredC)
+			<-releaseC
+			return 0, errors.New("peerC first send failed")
+		}
+		return len(p), nil
+	})
+
+	conn := newVPNPeerFilteredPacketConn(raw)
+	conn.maxPeers = 2
+
+	// 1. Fill the table with two confirmed peers: peerA (oldest) and peerB.
+	if _, err := conn.WriteTo([]byte("a-1"), peerA); err != nil {
+		t.Fatalf("WriteTo(peerA): %v", err)
+	}
+	if _, err := conn.WriteTo([]byte("b-1"), peerB); err != nil {
+		t.Fatalf("WriteTo(peerB): %v", err)
+	}
+
+	// 2. Start a first send to a new target peerC (tentative entry in flight).
+	writeCDone := make(chan error, 1)
+	go func() {
+		_, err := conn.WriteTo([]byte("c-1"), peerC)
+		writeCDone <- err
+	}()
+	<-enteredC
+
+	// 3. While peerC is still in flight, resend to existing confirmed peerB.
+	//    Eviction must count confirmed peers only, so peerA must NOT be evicted.
+	if _, err := conn.WriteTo([]byte("b-2"), peerB); err != nil {
+		t.Fatalf("resend WriteTo(peerB): %v", err)
+	}
+
+	// 4. Now peerC's first send fails and rolls back.
+	close(releaseC)
+	if err := <-writeCDone; err == nil {
+		t.Fatal("WriteTo(peerC) unexpectedly succeeded")
+	}
+
+	// 5. Verify peerC is dropped while both confirmed peerA and peerB still receive replies.
+	raw.incoming <- fakePeerPacket{data: []byte("drop-c"), from: peerC}
+	raw.incoming <- fakePeerPacket{data: []byte("ok-a"), from: peerA}
+	raw.incoming <- fakePeerPacket{data: []byte("ok-b"), from: peerB}
+
+	buf := make([]byte, 64)
+	n, from, err := conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom #1: %v", err)
+	}
+	if string(buf[:n]) != "ok-a" || from.String() != peerA.String() {
+		t.Fatalf("ReadFrom #1 = %q from %v, want ok-a from %v", buf[:n], from, peerA)
+	}
+
+	n, from, err = conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom #2: %v", err)
+	}
+	if string(buf[:n]) != "ok-b" || from.String() != peerB.String() {
+		t.Fatalf("ReadFrom #2 = %q from %v, want ok-b from %v", buf[:n], from, peerB)
+	}
+
+	// 6. Confirming a genuinely new peerD (3rd confirmed peer > maxPeers=2) must evict the oldest confirmed peer (peerA).
+	if _, err := conn.WriteTo([]byte("d-1"), peerD); err != nil {
+		t.Fatalf("WriteTo(peerD): %v", err)
+	}
+	raw.incoming <- fakePeerPacket{data: []byte("drop-evicted-a"), from: peerA}
+	raw.incoming <- fakePeerPacket{data: []byte("ok-d"), from: peerD}
+	n, from, err = conn.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("ReadFrom #3: %v", err)
+	}
+	if string(buf[:n]) != "ok-d" || from.String() != peerD.String() {
+		t.Fatalf("ReadFrom #3 = %q from %v, want ok-d from %v", buf[:n], from, peerD)
+	}
+}

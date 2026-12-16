@@ -357,6 +357,61 @@ final class TransparentProxyFlowMetadataTests: XCTestCase {
         )
     }
 
+    func testEncodesUDPAssociationMetadataWithLocalPort() throws {
+        let portOnly = try XCTUnwrap(
+            TransparentProxyFlowMetadata.encodeUDPAssociationMetadata(
+                boundInterface: nil,
+                localPort: 5901
+            )
+        )
+        XCTAssertEqual(
+            Array(portOnly),
+            [0x00, 0x58, 0x44, 0x02, 0x08, 0x17, 0x0d]
+        )
+
+        let both = try XCTUnwrap(
+            TransparentProxyFlowMetadata.encodeUDPAssociationMetadata(
+                boundInterface: "en0",
+                localPort: 5900
+            )
+        )
+        XCTAssertEqual(
+            Array(both),
+            [0x00, 0x58, 0x44, 0x02, 0x0c, 0x03, 0x65, 0x6e, 0x30, 0x17, 0x0c]
+        )
+
+        let marker = try XCTUnwrap(
+            TransparentProxyFlowMetadata.udpAssociationMarkerDatagram(
+                boundInterface: nil,
+                localPort: 5901
+            )
+        )
+        XCTAssertEqual(
+            Array(marker),
+            [0x00, 0x00, 0x00, 0x03, UInt8(portOnly.count)]
+                + Array(portOnly) + [0x00, 0x00, 0x00]
+        )
+
+        XCTAssertNil(
+            TransparentProxyFlowMetadata.encodeUDPAssociationMetadata(
+                boundInterface: nil,
+                localPort: nil
+            )
+        )
+        XCTAssertNil(
+            TransparentProxyFlowMetadata.encodeUDPAssociationMetadata(
+                boundInterface: nil,
+                localPort: 0
+            )
+        )
+        XCTAssertNil(
+            TransparentProxyFlowMetadata.encodeUDPAssociationMetadata(
+                boundInterface: "en0",
+                localPort: 0
+            )
+        )
+    }
+
     func testDatagramSOCKSHostUsesTrustedConnectByNameHostname() throws {
         let address = try XCTUnwrap(IPv6Address("2001:db8::10"))
         let port = try XCTUnwrap(Network.NWEndpoint.Port(rawValue: 443))

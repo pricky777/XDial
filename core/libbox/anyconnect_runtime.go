@@ -117,6 +117,23 @@ func (l *anyConnectLineRuntime) DialUDP(
 	return bridge.DialUDP(local, remote)
 }
 
+func (l *anyConnectLineRuntime) ListenUDP(
+	local *net.UDPAddr,
+) (net.PacketConn, error) {
+	bridge, _ := l.snapshot()
+	if bridge == nil {
+		return nil, errAnyConnectLineUnavailable
+	}
+	return bridge.ListenUDP(local)
+}
+
+func configureVPNBridgeInboundUDP(bridge *engine.VPNBridge) {
+	if bridge == nil {
+		return
+	}
+	bridge.EnableInboundUDP(engine.InboundUDPConfig{})
+}
+
 func (l *anyConnectLineRuntime) Exchange(
 	ctx context.Context,
 	message *mDNS.Msg,

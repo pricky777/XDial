@@ -204,6 +204,7 @@ enum TransparentProxyFlowMetadata {
     private static let hasEndpointFlag: UInt8 = 1 << 0
     private static let hasHostnameFlag: UInt8 = 1 << 1
     private static let hasBoundInterfaceFlag: UInt8 = 1 << 2
+    private static let hasLocalPortFlag: UInt8 = 1 << 3
 
     /// A connect-by-name UDP flow must stay a name at the SOCKS boundary.
     /// That lets the resolver selected by the matched App/Line rule choose the
@@ -305,11 +306,53 @@ enum TransparentProxyFlowMetadata {
     static func encodeBoundAssociation(
         boundInterface: String
     ) -> Data? {
-        encodeBoundMetadata(
-            endpoint: nil,
-            hostname: nil,
-            boundInterface: boundInterface
+        encodeUDPAssociationMetadata(
+            boundInterface: boundInterface,
+            localPort: nil
         )
+    }
+
+    /// Encodes association-scoped metadata carried on the loopback SOCKS5 UDP
+    /// relay: the system-selected interface (for Direct) and/or the app's
+    /// bound local UDP port (so symmetric protocols such as Screen Sharing
+    /// High Performance over AnyConnect preserve their source port).
+    static func encodeUDPAssociationMetadata(
+        boundInterface: String?,
+        localPort: UInt16?
+    ) -> Data? {
+        var flags: UInt8 = 0
+        var interfaceBytes: Data?
+        if let boundInterface {
+            guard FlowSystemInterface.isCarriable(boundInterface) else {
+                return nil
+            }
+            interfaceBytes = Data(boundInterface.utf8)
+            flags |= hasBoundInterfaceFlag
+        }
+        if let localPort {
+            guard localPort != 0 else {
+                return nil
+            }
+            flags |= hasLocalPortFlag
+        }
+        guard flags != 0 else {
+            return nil
+        }
+
+        var encoded = boundFlowMetadataMagic
+        encoded.append(flags)
+        if let interfaceBytes {
+            encoded.append(UInt8(interfaceBytes.count))
+            encoded.append(interfaceBytes)
+        }
+        if let localPort {
+            encoded.append(UInt8(localPort >> 8))
+            encoded.append(UInt8(localPort & 0xff))
+        }
+        guard encoded.count <= 255 else {
+            return nil
+        }
+        return encoded
     }
 
     /// The first datagram of a UDP association carrying a system interface: a
@@ -321,8 +364,21 @@ enum TransparentProxyFlowMetadata {
     static func boundAssociationMarkerDatagram(
         boundInterface: String
     ) -> Data? {
+        udpAssociationMarkerDatagram(
+            boundInterface: boundInterface,
+            localPort: nil
+        )
+    }
+
+    static func udpAssociationMarkerDatagram(
+        boundInterface: String?,
+        localPort: UInt16?
+    ) -> Data? {
         guard
-            let envelope = encodeBoundAssociation(boundInterface: boundInterface),
+            let envelope = encodeUDPAssociationMetadata(
+                boundInterface: boundInterface,
+                localPort: localPort
+            ),
             envelope.count <= 255
         else {
             return nil

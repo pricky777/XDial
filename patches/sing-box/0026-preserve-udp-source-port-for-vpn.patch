@@ -1,0 +1,158 @@
+--- a/adapter/inbound.go
++++ b/adapter/inbound.go
+@@ -54,6 +54,7 @@
+ 	User                           string
+ 	Outbound                       string
+ 	XDialBoundInterface            string
++	XDialSourcePort                uint16
+ 	XDialOriginalDestinationDomain string
+ 	XDialCorrectedFlowAddress      bool
+ 
+--- a/protocol/socks/xdial_flow_metadata.go
++++ b/protocol/socks/xdial_flow_metadata.go
+@@ -18,7 +18,10 @@
+ 	xdialBoundFlowMetadataMagic = []byte{0x00, 0x58, 0x44, 0x02}
+ )
+ 
+-const xdialBoundInterfaceFlag = byte(1 << 2)
++const (
++	xdialBoundInterfaceFlag = byte(1 << 2)
++	xdialLocalPortFlag      = byte(1 << 3)
++)
+ const xdialMaximumBoundFlowMetadataLength = 292
+ 
+ func applyXDialTCPFlowMetadata(metadata *adapter.InboundContext, reader io.Reader, authenticated bool) (bool, error) {
+@@ -116,10 +119,12 @@
+ 	const (
+ 		hasEndpoint = byte(1 << 0)
+ 		hasHostname = byte(1 << 1)
+-		knownFlags  = hasEndpoint | hasHostname | xdialBoundInterfaceFlag
++		knownFlags  = hasEndpoint | hasHostname | xdialBoundInterfaceFlag | xdialLocalPortFlag
+ 	)
+-	if flags&^knownFlags != 0 || flags&xdialBoundInterfaceFlag == 0 ||
+-		flags&hasHostname != 0 && flags&hasEndpoint == 0 {
++	if flags&^knownFlags != 0 ||
++		flags&(xdialBoundInterfaceFlag|xdialLocalPortFlag) == 0 ||
++		flags&hasHostname != 0 && flags&hasEndpoint == 0 ||
++		flags&xdialLocalPortFlag != 0 && flags&hasEndpoint != 0 {
+ 		return E.New("invalid XDial bound flow metadata flags")
+ 	}
+ 
+@@ -172,26 +177,48 @@
+ 		offset += hostnameLength
+ 	}
+ 
+-	if len(raw) <= offset {
+-		return E.New("invalid XDial bound interface")
+-	}
+-	interfaceLength := int(raw[offset])
+-	offset++
+-	if interfaceLength == 0 || interfaceLength > 15 ||
+-		len(raw) != offset+interfaceLength {
+-		return E.New("invalid XDial bound interface")
+-	}
+-	interfaceBytes := raw[offset:]
+-	for _, character := range interfaceBytes {
+-		if !(character >= 'a' && character <= 'z') &&
+-			!(character >= 'A' && character <= 'Z') &&
+-			!(character >= '0' && character <= '9') &&
+-			character != '.' && character != '_' && character != '-' {
++	var boundInterface string
++	if flags&xdialBoundInterfaceFlag != 0 {
++		if len(raw) <= offset {
+ 			return E.New("invalid XDial bound interface")
+ 		}
++		interfaceLength := int(raw[offset])
++		offset++
++		if interfaceLength == 0 || interfaceLength > 15 ||
++			len(raw) < offset+interfaceLength {
++			return E.New("invalid XDial bound interface")
++		}
++		interfaceBytes := raw[offset : offset+interfaceLength]
++		for _, character := range interfaceBytes {
++			if !(character >= 'a' && character <= 'z') &&
++				!(character >= 'A' && character <= 'Z') &&
++				!(character >= '0' && character <= '9') &&
++				character != '.' && character != '_' && character != '-' {
++				return E.New("invalid XDial bound interface")
++			}
++		}
++		boundInterface = string(interfaceBytes)
++		offset += interfaceLength
+ 	}
+ 
+-	metadata.XDialBoundInterface = string(interfaceBytes)
++	var localPort uint16
++	if flags&xdialLocalPortFlag != 0 {
++		if len(raw) < offset+2 {
++			return E.New("invalid XDial local port")
++		}
++		localPort = binary.BigEndian.Uint16(raw[offset : offset+2])
++		if localPort == 0 {
++			return E.New("invalid XDial local port")
++		}
++		offset += 2
++	}
++
++	if len(raw) != offset {
++		return E.New("invalid XDial bound flow metadata length")
++	}
++
++	metadata.XDialBoundInterface = boundInterface
++	metadata.XDialSourcePort = localPort
+ 	if flags&hasEndpoint == 0 {
+ 		metadata.Destination = M.Socksaddr{}
+ 		return nil
+--- a/protocol/socks/xdial_flow_metadata_test.go
++++ b/protocol/socks/xdial_flow_metadata_test.go
+@@ -187,3 +187,50 @@
+ 	require.True(t, encoded)
+ 	require.Empty(t, metadata.XDialBoundInterface)
+ }
++
++func TestXDialBoundUDPAssociationPreservesLocalPortWithoutInterface(t *testing.T) {
++	raw := append([]byte(nil), xdialBoundFlowMetadataMagic...)
++	raw = append(raw, xdialLocalPortFlag, 0x17, 0x0d) // 5901
++	metadata := adapter.InboundContext{
++		Destination: M.Socksaddr{Fqdn: string(raw)},
++	}
++
++	encoded, err := applyXDialFlowMetadata(&metadata)
++	require.NoError(t, err)
++	require.True(t, encoded)
++	require.Empty(t, metadata.XDialBoundInterface)
++	require.Equal(t, uint16(5901), metadata.XDialSourcePort)
++	require.False(t, metadata.Destination.IsValid())
++}
++
++func TestXDialBoundUDPAssociationPreservesInterfaceAndLocalPort(t *testing.T) {
++	raw := append([]byte(nil), xdialBoundFlowMetadataMagic...)
++	raw = append(raw, xdialBoundInterfaceFlag|xdialLocalPortFlag, 0x03)
++	raw = append(raw, "en0"...)
++	raw = append(raw, 0x17, 0x0c) // 5900
++	metadata := adapter.InboundContext{
++		Destination: M.Socksaddr{Fqdn: string(raw)},
++	}
++
++	encoded, err := applyXDialFlowMetadata(&metadata)
++	require.NoError(t, err)
++	require.True(t, encoded)
++	require.Equal(t, "en0", metadata.XDialBoundInterface)
++	require.Equal(t, uint16(5900), metadata.XDialSourcePort)
++	require.False(t, metadata.Destination.IsValid())
++}
++
++func TestXDialBoundUDPAssociationRejectsZeroOrMixedLocalPort(t *testing.T) {
++	zeroPort := append(append([]byte(nil), xdialBoundFlowMetadataMagic...), xdialLocalPortFlag, 0x00, 0x00)
++	metadata := adapter.InboundContext{Destination: M.Socksaddr{Fqdn: string(zeroPort)}}
++	encoded, err := applyXDialFlowMetadata(&metadata)
++	require.True(t, encoded)
++	require.Error(t, err)
++
++	mixed := append([]byte(nil), xdialBoundFlowMetadataMagic...)
++	mixed = append(mixed, 0x01|xdialLocalPortFlag, 0x01, 10, 0, 0, 1, 0x17, 0x0d)
++	metadata = adapter.InboundContext{Destination: M.Socksaddr{Fqdn: string(mixed), Port: 5901}}
++	encoded, err = applyXDialFlowMetadata(&metadata)
++	require.True(t, encoded)
++	require.Error(t, err)
++}

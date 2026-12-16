@@ -10,6 +10,8 @@ import (
 	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/common/dialer"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -38,8 +40,9 @@ type vpnOutbound struct {
 }
 
 var (
-	_ adapter.Outbound = (*vpnOutbound)(nil)
-	_ N.Dialer         = (*vpnOutbound)(nil)
+	_ adapter.Outbound                   = (*vpnOutbound)(nil)
+	_ N.Dialer                           = (*vpnOutbound)(nil)
+	_ dialer.PacketDialerWithDestination = (*vpnOutbound)(nil)
 )
 
 func registerVPNOutbound(registry *outbound.Registry) {
@@ -90,12 +93,12 @@ func (o *vpnOutbound) DialContext(ctx context.Context, network string, destinati
 	return conn, err
 }
 
-func (o *vpnOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+func (o *vpnOutbound) ListenPacketWithDestination(ctx context.Context, destination M.Socksaddr) (net.PacketConn, netip.Addr, error) {
 	addr := destination.Addr
 	if destination.IsFqdn() {
 		resolved, err := o.resolve(ctx, destination.Fqdn)
 		if err != nil {
-			return nil, err
+			return nil, netip.Addr{}, err
 		}
 		addr = resolved
 	}
@@ -105,49 +108,89 @@ func (o *vpnOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr)
 			if o.diag != nil {
 				o.diag.vpnIPv6UDPRejected.Add(1)
 			}
-			return nil, E.New("AnyConnect outbound: IPv6 UDP destination not supported: ", destination)
+			return nil, netip.Addr{}, E.New("AnyConnect outbound: IPv6 UDP destination not supported: ", destination)
 		}
 		// 4-in-6 形式归一化到 4 字节。
 		addr = netip.AddrFrom4(addr.As4())
 	}
 
-	raddr := &net.UDPAddr{IP: net.IP(addr.AsSlice()), Port: int(destination.Port)}
-	// 连接到解析后的目标:读方向只会收到该 peer 的包(源地址天然正确),
-	// 写方向即便 sing-box 传来的是 FQDN(空 IP)的 UDPAddr,也由 vpnPacketConn
-	// 重定向到 raddr。ListenPacket 语义是"每个目标一条流",连接式最贴合。
-	conn, err := o.line.DialUDP(nil, raddr)
+	concreteDest := M.SocksaddrFrom(addr, destination.Port)
+	preferredPort := vpnPreferredLocalUDPPort(ctx)
+	open := func(_ context.Context) (net.PacketConn, error) {
+		if preferredPort != 0 {
+			conn, err := o.line.ListenUDP(&net.UDPAddr{Port: int(preferredPort)})
+			if err == nil {
+				return conn, nil
+			}
+			if errors.Is(err, errAnyConnectLineUnavailable) {
+				return nil, err
+			}
+		}
+		return o.line.ListenUDP(nil)
+	}
+
+	var (
+		conn net.PacketConn
+		err  error
+	)
+	if pool := adapter.XDialDirectPacketPoolFromContext(ctx); pool != nil {
+		key := adapter.XDialDirectPacketSocketKey{
+			Outbound: o.Tag(),
+		}
+		conn, err = pool.Acquire(ctx, key, concreteDest, open)
+	} else {
+		conn, err = open(ctx)
+	}
 	if err != nil {
 		if o.diag != nil {
 			o.diag.vpnUDPDialErrors.Add(1)
 		}
-		return nil, E.Cause(err, "AnyConnect outbound: listen packet to ", destination)
+		return nil, netip.Addr{}, E.Cause(err, "AnyConnect outbound: listen packet to ", destination)
 	}
-	return &vpnPacketConn{Conn: conn, remote: raddr}, nil
+	return conn, addr, nil
 }
 
-// vpnPacketConn 把隧道内的连接式 UDP conn 适配成 sing-box 期望的 net.PacketConn。
-//
-// 底层 gonet UDPConn 已实现 ReadFrom/WriteTo/Close/LocalAddr/Deadline(满足
-// net.PacketConn),这里唯一要纠正的是写方向:sing-box 上层(bufio.ExtendedPacketConn)
-// 会用 destination.UDPAddr() 调 WriteTo,当 destination 是 FQDN 时该 UDPAddr 的 IP 为空,
-// 直接写会被 gVisor 拒绝。因为本 conn 是"每目标一条流"且已连接到解析后的 remote,
-// 所有写都重定向到 remote 即可。
-type vpnPacketConn struct {
-	net.Conn
+func (o *vpnOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	conn, addr, err := o.ListenPacketWithDestination(ctx, destination)
+	if err != nil {
+		return nil, err
+	}
+	if destination.IsFqdn() {
+		raddr := &net.UDPAddr{IP: net.IP(addr.AsSlice()), Port: int(destination.Port)}
+		return &vpnResolvedPacketConn{PacketConn: conn, remote: raddr}, nil
+	}
+	return conn, nil
+}
+
+func vpnPreferredLocalUDPPort(ctx context.Context) uint16 {
+	metadata := adapter.ContextFrom(ctx)
+	if metadata == nil {
+		return 0
+	}
+	if metadata.XDialSourcePort != 0 {
+		return metadata.XDialSourcePort
+	}
+	switch metadata.InboundType {
+	case C.TypeTun, C.TypeTProxy, "transparent":
+		return metadata.Source.Port
+	default:
+		return 0
+	}
+}
+
+// vpnResolvedPacketConn redirects writes carrying an empty-IP FQDN UDPAddr
+// (when ListenPacket is invoked directly with a domain destination) to the
+// resolved IPv4 peer while keeping the underlying unconnected PacketConn.
+type vpnResolvedPacketConn struct {
+	net.PacketConn
 	remote *net.UDPAddr
 }
 
-var _ net.PacketConn = (*vpnPacketConn)(nil)
-
-func (c *vpnPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	// 底层是连接式 UDP,Read 只会收到 remote 的包;补回源地址给上层 NAT。
-	n, err := c.Conn.Read(p)
-	return n, c.remote, err
-}
-
-func (c *vpnPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
-	// 忽略传入 addr(可能是 FQDN 的空 IP),统一发往已连接的 remote。
-	return c.Conn.Write(p)
+func (c *vpnResolvedPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if ua, ok := addr.(*net.UDPAddr); !ok || ua == nil || ua.IP == nil || ua.IP.IsUnspecified() {
+		return c.PacketConn.WriteTo(p, c.remote)
+	}
+	return c.PacketConn.WriteTo(p, addr)
 }
 
 // resolve 只经隧道内 DNS 把 FQDN 解析成 IPv4；失败时 fail closed。

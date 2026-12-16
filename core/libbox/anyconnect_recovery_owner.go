@@ -298,6 +298,7 @@ func (c *anyConnectRuntimeCapability) runRecovery(work *anyConnectRecovery) {
 			budget.settle()
 			continue
 		}
+		configureVPNBridgeInboundUDP(bridge)
 		bridge.Start(sess)
 		encoded, _ := stdjson.Marshal(dns)
 		if ctx.Err() != nil || !c.activate(bridge, sess, string(encoded), dns) {

@@ -76,6 +76,7 @@ type VPNBridge struct {
 	downPackets  atomic.Uint64
 	downBytes    atomic.Uint64
 	inboundAudit *inboundTCPAudit
+	inboundUDP   atomic.Pointer[inboundUDPForwarder]
 }
 
 type VPNBridgeStats struct {
@@ -157,13 +158,15 @@ func NewVPNBridge(vpnAddr string, mtu int) (*VPNBridge, error) {
 		NIC:         nicID,
 	})
 
-	return &VPNBridge{
+	b := &VPNBridge{
 		s:            s,
 		ep:           ep,
 		addr:         addr,
 		releaseIn:    sslconvpn.ReleasePayloadBuffer,
 		inboundAudit: newInboundTCPAudit(),
-	}, nil
+	}
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, b.handleUnmatchedInboundUDP)
+	return b, nil
 }
 
 // configureBridgeTCP sets the TCP behaviour of the netstack that terminates
@@ -407,7 +410,11 @@ func (b *VPNBridge) DialTCP(ctx context.Context, addr string) (net.Conn, error) 
 func (b *VPNBridge) DialUDP(laddr, raddr *net.UDPAddr) (net.Conn, error) {
 	var la, ra *tcpip.FullAddress
 	if laddr != nil {
-		la = &tcpip.FullAddress{Port: uint16(laddr.Port)}
+		la = &tcpip.FullAddress{
+			NIC:  nicID,
+			Addr: tcpip.AddrFrom4(b.addr.As4()),
+			Port: uint16(laddr.Port),
+		}
 	}
 	if raddr != nil {
 		ra = &tcpip.FullAddress{
@@ -418,14 +425,47 @@ func (b *VPNBridge) DialUDP(laddr, raddr *net.UDPAddr) (net.Conn, error) {
 	return gonet.DialUDP(b.s, la, ra, ipv4.ProtocolNumber)
 }
 
+// ListenUDP creates an unconnected IPv4 UDP PacketConn on the VPN tunnel.
+// When laddr specifies a non-zero Port, gVisor binds that exact tunnel source
+// port so peer protocols expecting symmetric fixed ports (e.g. macOS Screen
+// Sharing High Performance UDP 5900/5901) receive replies on the matching
+// 4-tuple. Any inbound loopback forwarding session on the same port is evicted
+// because the newly bound endpoint now owns that port directly in gVisor.
+func (b *VPNBridge) ListenUDP(laddr *net.UDPAddr) (net.PacketConn, error) {
+	var port uint16
+	if laddr != nil && laddr.Port > 0 {
+		if laddr.Port > 65535 {
+			return nil, fmt.Errorf("invalid UDP local port %d", laddr.Port)
+		}
+		port = uint16(laddr.Port)
+		if forwarder := b.inboundUDP.Load(); forwarder != nil {
+			forwarder.evictPort(port)
+		}
+	}
+	la := &tcpip.FullAddress{
+		NIC:  nicID,
+		Addr: tcpip.AddrFrom4(b.addr.As4()),
+		Port: port,
+	}
+	conn, err := gonet.DialUDP(b.s, la, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		return nil, err
+	}
+	return &bridgeUDPConn{UDPConn: conn}, nil
+}
+
 func (b *VPNBridge) Close() {
 	b.mtuWatchMu.Lock()
 	b.closed = true
 	stop := b.stopMTUWatch
 	b.stopMTUWatch = nil
+	forwarder := b.inboundUDP.Swap(nil)
 	b.mtuWatchMu.Unlock()
 	if stop != nil {
 		stop()
+	}
+	if forwarder != nil {
+		forwarder.Close()
 	}
 	b.ep.Close()
 	b.s.Close()

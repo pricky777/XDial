@@ -388,10 +388,12 @@ enum UDPFlowSOCKSRelay {
                 throw RelayError.invalidEndpoint
             }
             let boundInterface = systemInterface.name
+            let localPort = Self.localPort(for: channel.flow.localFlowEndpoint)
             let relayEndpoint = try await associateUDP(
                 control,
                 credentials: ticket.credentials,
-                boundInterface: boundInterface
+                boundInterface: boundInterface,
+                localPort: localPort
             )
             stage = "relay-connect"
             let datagramConnection = RelaySocket(
@@ -400,14 +402,15 @@ enum UDPFlowSOCKSRelay {
             )
             association.install(datagram: datagramConnection)
             try await datagramConnection.connect()
-            if let boundInterface {
+            if boundInterface != nil || localPort != nil {
                 stage = "bound-association-marker"
                 // sing 的 SOCKS 服务端丢弃 UDP ASSOCIATE 的请求地址，只把首个
-                // 数据报的目标交给处理器。先发一个标记包携带系统选定的接口，
-                // sing-box 读取后丢弃它；之后的每个数据报才是 App 的真实流量。
+                // 数据报的目标交给处理器。先发一个标记包携带系统选定的接口与
+                // 本地源端口，sing-box 读取后丢弃它；之后的每个数据报才是 App 的真实流量。
                 guard let marker =
-                        TransparentProxyFlowMetadata.boundAssociationMarkerDatagram(
-                            boundInterface: boundInterface
+                        TransparentProxyFlowMetadata.udpAssociationMarkerDatagram(
+                            boundInterface: boundInterface,
+                            localPort: localPort
                         )
                 else {
                     throw RelayError.invalidEndpoint
@@ -537,10 +540,23 @@ enum UDPFlowSOCKSRelay {
         }
     }
 
+    private static func localPort(
+        for endpoint: Network.NWEndpoint?
+    ) -> UInt16? {
+        guard
+            case let .hostPort(_, port) = endpoint,
+            port.rawValue != 0
+        else {
+            return nil
+        }
+        return port.rawValue
+    }
+
     private static func associateUDP(
         _ connection: RelaySocket,
         credentials: SOCKSCredentials?,
-        boundInterface: String?
+        boundInterface: String?,
+        localPort: UInt16?
     ) async throws -> RelaySocket.Endpoint {
         let method: UInt8 = credentials == nil ? 0x00 : 0x02
         try await send(Data([0x05, 0x01, method]), to: connection)
@@ -553,13 +569,15 @@ enum UDPFlowSOCKSRelay {
         }
 
         // UDP ASSOCIATE with 0.0.0.0:0 asks the server to select its relay.
-        // A bound flow uses the authenticated domain envelope to preserve the
-        // interface macOS already selected; it is not a routing destination.
+        // A bound or port-pinned flow uses the authenticated domain envelope to
+        // preserve the interface/local port macOS already assigned; it is not a
+        // routing destination.
         var request = Data([0x05, 0x03, 0x00])
-        if let boundInterface {
+        if boundInterface != nil || localPort != nil {
             guard let metadata =
-                    TransparentProxyFlowMetadata.encodeBoundAssociation(
-                        boundInterface: boundInterface
+                    TransparentProxyFlowMetadata.encodeUDPAssociationMetadata(
+                        boundInterface: boundInterface,
+                        localPort: localPort
                     )
             else {
                 throw RelayError.invalidEndpoint
